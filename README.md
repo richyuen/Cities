@@ -4,6 +4,10 @@
 
 [**Play in your browser**](https://richardyuen.com/Cities/) · [Run locally](#run-locally) · [Architecture](ARCHITECTURE.md)
 
+![A wide in-game view of Brickport’s colorful towers, streets, and coastline](docs/images/brickport.webp)
+
+*Brickport, the prebuilt demo city, captured in-game.*
+
 ## Build your first neighborhood
 
 1. **Pick a starting point.** Select **Continue** on a fresh visit to explore Brickport, or choose **New City → Start City** for an empty map. Enter a seed to recreate the same terrain, or enable **Pre-built demo city** to start with streets and zoning already in place.
