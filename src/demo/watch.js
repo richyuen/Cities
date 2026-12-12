@@ -296,7 +296,7 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     const pop = mod('simulation')?.getStats?.()?.population ?? 0;
     const pct = plan.steps.length ? Math.min(100, (S.idx / plan.steps.length) * 100) : 100;
     bar.firstChild.style.width = `${pct.toFixed(1)}%`;
-    stats.innerHTML = `<span><b>${fmt(S.roads)}</b>roads</span><span><b>${fmt(S.built)}</b>buildings</span><span><b>${fmt(pop)}</b>people</span>`;
+    stats.innerHTML = `<span><b>${fmt(S.roads)}</b>roads</span><span><b>${fmt(ctx.world.buildings.size)}</b>buildings</span><span><b>${fmt(pop)}</b>people</span>`;
   }
 
   // --- step execution ---
@@ -350,7 +350,7 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     S.focus = { x: 0, z: -120, r: 760 };
     const card = el('div', 'dw-card');
     const pop = mod('simulation')?.getStats?.()?.population ?? 0;
-    card.innerHTML = `<h2>${escapeHtml(city)} is built</h2><p>${fmt(S.built)} buildings and ${fmt(S.roads)} roads, and ${fmt(pop)} people have moved in so far.</p><p>The city keeps growing on its own from here.</p>`;
+    card.innerHTML = `<h2>${escapeHtml(city)} is built</h2><p>${fmt(ctx.world.buildings.size)} buildings and ${fmt(S.roads)} roads, and ${fmt(pop)} people have moved in so far.</p><p>The city keeps growing on its own from here.</p>`;
     const btns = el('div', 'dw-btns');
     btns.append(
       btn('Play this city', () => stop(), 'Close this and play'),
