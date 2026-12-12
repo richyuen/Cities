@@ -2,7 +2,7 @@
 // Courier movement regression: runs src/courier/sim.js and src/courier/deliveries.js in Node (no browser, no dev
 // server) against small hand-built worlds and prints one line per check.
 //   node tools/check-courier-sim.mjs        exit code 1 if any check fails
-import { CollisionWorld, createPlayer, stepPlayer, aimGrapple, solidBoxes, FIXED_DT, TUNING } from '../src/courier/sim.js';
+import { CollisionWorld, createPlayer, stepPlayer, aimGrapple, solidBoxes, FIXED_DT, TUNING, cameraRig, placeCamera } from '../src/courier/sim.js';
 import { findRoofs, pickTarget, Shift, SHIFT } from '../src/courier/deliveries.js';
 
 let pass = 0, fail = 0;
@@ -183,6 +183,38 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
   const ev2 = sh.update(0.1, p);
   check('shift pays on time, flags late, finishes', ev1 === 'delivered' && late === 'late' && ev2 === 'done' && sh.results[0].onTime && !sh.results[1].onTime && sh.pay === sh.results[0].pay + SHIFT.latePay,
     `${ev1}/${late}/${ev2} pay=${sh.pay}`);
+}
+
+// --- camera ---------------------------------------------------------------------------------------------------
+{
+  // the camera must never sit inside a building (the inside of a body is drawn as a dark block over the screen)
+  const inside = (w, c) => w.boxes.some((b) => b && c.x > b.minX && c.x < b.maxX && c.y > b.minY && c.y < b.maxY && c.z > b.minZ && c.z < b.maxZ);
+  const sweep = (w, foot) => {
+    let bad = 0, n = 0;
+    for (let yi = 0; yi < 24; yi++) for (const pitch of [-0.6, -0.2, 0.3, 0.9]) for (const want of [2.6, 5.2, 9]) {
+      const rig = cameraRig(w, foot, (yi / 24) * Math.PI * 2, pitch, want);
+      for (const d of [rig.reach, want]) { n++; if (inside(w, placeCamera(w, rig, Math.min(d, rig.reach)))) bad++; }
+    }
+    return { bad, n };
+  };
+  {
+    // wall running: the courier's side is 0.32 m from a tall wall, so the old shoulder offset put the pivot in it
+    const w = flat(); block(w, -12, -20, -0.32, 20, 40);
+    const r = sweep(w, { x: 0, y: 6, z: 0 });
+    check('camera stays out of a wall the courier is running along', r.bad === 0, `${r.bad}/${r.n} inside`);
+  }
+  {
+    // a narrow alley between two towers, and a corner
+    const w = flat(); block(w, -12, -20, -0.6, 20, 40); block(w, 0.6, -20, 12, 20, 40); block(w, -12, 1.2, 12, 8, 40);
+    const r = sweep(w, { x: 0, y: 0, z: 0 });
+    check('camera stays out of buildings in a narrow alley corner', r.bad === 0, `${r.bad}/${r.n} inside`);
+  }
+  {
+    // under an overhang, looking up: lifting the camera off the ground must not push it into the slab above
+    const w = flat(); block(w, -10, -10, 10, 10, 6, 0, 2.2);
+    const r = sweep(w, { x: 0, y: 0, z: 0 });
+    check('camera stays out of an overhang the courier stands under', r.bad === 0, `${r.bad}/${r.n} inside`);
+  }
 }
 
 console.log(`\ncheck-courier-sim: ${pass}/${pass + fail} passed`);

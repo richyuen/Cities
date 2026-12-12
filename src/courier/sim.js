@@ -586,3 +586,42 @@ export function solidBoxes(parts) {
     // of two identical boxes keep the first
     !(j > i && a.minX === b.minX && a.maxX === b.maxX && a.minY === b.minY && a.maxY === b.maxY && a.minZ === b.minZ && a.maxZ === b.maxZ)));
 }
+
+// --- third-person camera ----------------------------------------------------------------------------------
+// Kept here (not in index.js) so tools/check-courier-sim.mjs can test it. The camera sits behind and to the right
+// of the courier's head; it must never end up inside a building, because the inside of a part is drawn as a dark
+// block filling the screen. Rays that start inside a box report no hit, so every ray here starts at the head,
+// which the courier's own collision keeps out of walls.
+export const CAMERA = { pivotY: 1.35, shoulder: 0.55, wallGap: 0.3, minDist: 0.2, floorGap: 0.35 };
+
+/** Pivot and look direction for a courier standing at foot, plus how far back the camera can go (≤ want). */
+export function cameraRig(world, foot, yaw, pitch, want) {
+  const cp = Math.cos(pitch);
+  const dir = { x: Math.sin(yaw) * cp, y: -Math.sin(pitch), z: Math.cos(yaw) * cp };
+  const hx = foot.x, hy = foot.y + CAMERA.pivotY, hz = foot.z;
+  const sx = -Math.cos(yaw), sz = Math.sin(yaw);
+  const side = world.raycast(hx, hy, hz, sx, 0, sz, CAMERA.shoulder + CAMERA.wallGap);
+  const s = side ? Math.max(0, side.t - CAMERA.wallGap) : CAMERA.shoulder;
+  const pivot = { x: hx + sx * s, y: hy, z: hz + sz * s };
+  const back = world.raycast(pivot.x, pivot.y, pivot.z, -dir.x, -dir.y, -dir.z, want + CAMERA.wallGap);
+  const reach = back ? Math.max(CAMERA.minDist, back.t - CAMERA.wallGap) : want;
+  return { pivot, dir, reach };
+}
+
+/** Camera position dist behind the rig's pivot, kept above the ground and out of buildings. */
+export function placeCamera(world, rig, dist, out = {}) {
+  const { pivot, dir } = rig;
+  out.x = pivot.x - dir.x * dist; out.y = pivot.y - dir.y * dist; out.z = pivot.z - dir.z * dist;
+  const floor = world.groundAt(out.x, out.z) + CAMERA.floorGap;
+  if (out.y < floor) out.y = floor;
+  // the floor lift or the eased distance can still put the camera behind a wall: pull it back along the segment
+  const dx = out.x - pivot.x, dy = out.y - pivot.y, dz = out.z - pivot.z, len = Math.hypot(dx, dy, dz);
+  if (len > 1e-6) {
+    const hit = world.raycast(pivot.x, pivot.y, pivot.z, dx / len, dy / len, dz / len, len + CAMERA.wallGap);
+    if (hit) {
+      const k = Math.max(0, hit.t - CAMERA.wallGap) / len;
+      if (k < 1) { out.x = pivot.x + dx * k; out.y = pivot.y + dy * k; out.z = pivot.z + dz * k; }
+    }
+  }
+  return out;
+}

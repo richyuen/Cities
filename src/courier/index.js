@@ -7,14 +7,14 @@
 // building:spawned / building:removed and each building's generation; the ground is terrain.surfaceHeight. Props,
 // cars, trees and bridges are not solid. Pay is a score for the shift and never touches the city's money.
 import * as THREE from 'three';
-import { FIXED_DT, TUNING, CollisionWorld, createPlayer, teleport, aimGrapple, stepPlayer, solidBoxes } from './sim.js';
+import { FIXED_DT, TUNING, CollisionWorld, createPlayer, teleport, aimGrapple, stepPlayer, solidBoxes, cameraRig, placeCamera } from './sim.js';
 import { SHIFT, findRoofs, pickTarget, Shift } from './deliveries.js';
 import { createCourierFigure, poseCourier, createBeacon, createGrappleFx } from './view.js';
 import { CourierHud } from './hud.js';
 import { CourierSfx } from './sfx.js';
 
 const LOOK_SENS = 0.0024, PITCH_MIN = -0.55, PITCH_MAX = 1.25;
-const CAM_DIST = 5.2, CAM_MIN = 2.6, CAM_MAX = 9, SHOULDER = 0.55, PIVOT_Y = 1.35;
+const CAM_DIST = 5.2, CAM_MIN = 2.6, CAM_MAX = 9;
 const MOVE_KEYS = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
 const GAME_KEYS = new Set([...Object.keys(MOVE_KEYS), 'Space', 'KeyE', 'KeyR', 'Tab', 'ShiftLeft', 'ShiftRight']);
 
@@ -296,17 +296,19 @@ function stepSim(dt) {
   if (S.endIn && (S.endIn -= dt) <= 0) { S.endIn = 0; showResults(); }
 }
 
+const _camAt = {};
 function updateCamera(dt, pos) {
-  const cam = S.ctx.camera, cp = Math.cos(S.pitch);
-  _dir.set(Math.sin(S.yaw) * cp, -Math.sin(S.pitch), Math.cos(S.yaw) * cp);
-  _pivot.set(pos.x - Math.cos(S.yaw) * SHOULDER, pos.y + PIVOT_Y, pos.z + Math.sin(S.yaw) * SHOULDER);
-  // pull in when a wall is between the courier and the camera; ease back out
-  const hit = S.world.raycast(_pivot.x, _pivot.y, _pivot.z, -_dir.x, -_dir.y, -_dir.z, S.camDistWant + 0.4);
-  const limit = hit ? Math.max(0.7, hit.t - 0.35) : S.camDistWant;
+  const cam = S.ctx.camera;
+  const rig = cameraRig(S.world, pos, S.yaw, S.pitch, S.camDistWant);
+  _dir.set(rig.dir.x, rig.dir.y, rig.dir.z);
+  _pivot.set(rig.pivot.x, rig.pivot.y, rig.pivot.z);
+  // pull in at once when a wall is between the courier and the camera; ease back out
+  const limit = rig.reach;
   S.camDist = limit < S.camDist ? limit : S.camDist + (limit - S.camDist) * (1 - Math.exp(-dt * 4));
-  cam.position.set(_pivot.x - _dir.x * S.camDist, _pivot.y - _dir.y * S.camDist, _pivot.z - _dir.z * S.camDist);
-  const floor = groundAt(cam.position.x, cam.position.z) + 0.35;
-  if (cam.position.y < floor) cam.position.y = floor;
+  const at = placeCamera(S.world, rig, S.camDist, _camAt);
+  cam.position.set(at.x, at.y, at.z);
+  // very close in (a tight alley, a wall run) the camera would be inside the courier: hide the figure
+  S.fig.root.visible = cam.position.distanceTo(_pivot) > 0.8;
   _pos.copy(cam.position).addScaledVector(_dir, 20);
   cam.lookAt(_pos);
   _dir.subVectors(_pos, cam.position).normalize(); // the aim ray goes through the crosshair
