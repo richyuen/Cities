@@ -385,7 +385,9 @@ const api = {
     if (!S || S.active) return false;
     const ctx = S.ctx;
     S.free = !!opts.free;
-    if (!S.free && window.matchMedia && !window.matchMedia('(any-pointer: fine)').matches) {
+    // Only refuse where the mouse cannot be captured at all (phones, tablets). Media queries such as
+    // (any-pointer: fine) misreport some desktops, so they are not used here.
+    if (!S.free && typeof canvas().requestPointerLock !== 'function') {
       mod('ui')?.notify?.('Courier mode needs a keyboard and mouse', 'warn');
       return false;
     }
