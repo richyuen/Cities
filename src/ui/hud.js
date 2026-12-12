@@ -244,6 +244,21 @@ export class Hud {
     root.append(h('div', { class: 'lc-panel lc-minimap' }, h('div', { class: 'lc-studs' }), this.minimapCanvas,
       h('div', { class: 'lc-minimap-foot' }, this.minimapFoot = h('span', {}, 'Map'), h('span', {}, 'Click to move')), legend));
 
+    // ---- play: courier mode, in its own small panel stacked above the minimap (the toolbar has no room left) ----
+    const playBtn = h('button', { class: 'lc-tool', html: icons['play:courier'], 'data-tool': 'play:courier',
+      onclick: () => this.on.tool('play:courier'),
+      onpointerenter: () => this.setTooltip('Courier: click the city to start a delivery run', { anchor: playBtn }),
+      onpointerleave: () => { if (this._tip.mode === 'anchor') this.setTooltip(null); } });
+    playBtn.append(h('span', {}, 'Courier'));
+    this.toolBtns.set('play:courier', playBtn);
+    const play = h('div', { class: 'lc-panel lc-play' }, h('div', { class: 'lc-studs' }),
+      h('div', { class: 'lc-group' }, h('div', { class: 'lc-group-lbl' }, 'Play'), h('div', { class: 'lc-group-btns' }, playBtn)));
+    root.append(play);
+    const minimapEl = root.querySelector('.lc-minimap');
+    const placePlay = () => { play.style.bottom = `${16 + (minimapEl?.offsetHeight || 0) + 10}px`; };
+    placePlay();
+    if (minimapEl && typeof ResizeObserver === 'function') new ResizeObserver(placePlay).observe(minimapEl);
+
     // ---- show-ui pill ----
     root.append(h('button', { class: 'lc-show-ui lc-brick', onclick: () => this.on.toggleUi() }, 'Show HUD  (H)'));
   }

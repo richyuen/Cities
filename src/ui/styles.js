@@ -356,6 +356,9 @@ export const CSS = `
 .lc-tool.danger.on span { color: #fff; text-shadow: 0 1px 0 rgba(0,0,0,0.35); }
 .lc-toolbar .lc-divider { margin: 18px 2px 2px; height: 60px; align-self: flex-end; }
 
+/* ---------- play panel (above the minimap; bottom set from the minimap's height in hud.js) ---------- */
+.lc-play { right: 16px; bottom: 300px; padding: 8px 8px 8px; }
+
 /* ---------- minimap (bottom-right) ---------- */
 .lc-minimap { right: 16px; bottom: 16px; padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 7px; width: 216px; }
 .lc-minimap canvas { width: 194px; height: 194px; border-radius: 7px; display: block; cursor: crosshair; border: 1px solid rgba(0,0,0,0.6);

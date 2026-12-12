@@ -75,6 +75,7 @@ function toolKindOf(tool) {
   if (tool === 'select') return { group: 'select' };
   if (tool === 'hazard:tornado' || tool === 'hazard:kaiju') return { group: 'hazard' };
   if (tool === 'hazard:fire' || tool === 'hazard:burglary') return { group: 'hazard' };
+  if (tool === 'play:courier') return { group: 'play' };
   return null;
 }
 
@@ -675,6 +676,7 @@ function updateHoverGhost(hit) {
   const ctx = S.ctx;
   const info = toolKindOf(S.tool);
   if (!info || info.group === 'select') { hideGhosts(); return; }
+  if (info.group === 'play') { applyRect(rectBounds(ctx, hit.i, hit.j, hit.i, hit.j), 'transYellow'); return; }
   if (info.group === 'hazard') {
     // a click with the live hazard's own tool sends it away: say so, and mark the cell differently
     const live = hazardOnMap(ctx.modules.get('disasters'));
@@ -974,6 +976,16 @@ function handleKaijuClick(e) {
   if (!id) { fail('The kaiju will not come'); return; }
 }
 
+// Play > Courier: start a courier shift where the map was clicked (the courier module takes over from there).
+function handleCourierClick(e) {
+  const ctx = S.ctx;
+  const hit = screenToHit(ctx, e.clientX, e.clientY);
+  if (!hit) { fail('Click the city to start a courier shift', null); return; }
+  const c = ctx.modules.get('courier');
+  if (c?.status !== 'ok') { fail('Courier mode unavailable'); return; }
+  safeCall(() => c.api.start({ x: hit.x, y: hit.y, z: hit.z }));
+}
+
 /** 'tornado' | 'kaiju' | null: the hazard on the map now. */
 function hazardOnMap(d) {
   if (d?.status !== 'ok') return null;
@@ -1049,7 +1061,7 @@ function onPointerDown(e) {
   if (e.button === 2) { if (S.drag) cancelDrag(); return; } // right click: cancel in-progress gesture only
   if (e.button !== 0) return;
   const info = toolKindOf(S.tool);
-  if (!info || info.group === 'select' || info.group === 'hazard' || info.group === 'transit') { S.clickStart = { x: e.clientX, y: e.clientY }; return; }
+  if (!info || info.group === 'select' || info.group === 'hazard' || info.group === 'transit' || info.group === 'play') { S.clickStart = { x: e.clientX, y: e.clientY }; return; }
   const hit = screenToHit(ctx, e.clientX, e.clientY);
   if (!hit) return;
   if (ctx.controls) ctx.controls.enabled = false; // suspend MapControls' left-drag pan while paint-dragging
@@ -1085,6 +1097,7 @@ function onPointerUp(e) {
       else if (S.tool === 'hazard:tornado') handleTornadoClick(e);
       else if (S.tool === 'hazard:kaiju') handleKaijuClick(e);
       else if (S.tool === 'hazard:burglary') handleBurglaryClick(e);
+      else if (S.tool === 'play:courier') handleCourierClick(e);
       else if (S.tool?.startsWith('transit:')) handleTransitClick(e);
       else handleClick(e);
     }
@@ -1108,8 +1121,9 @@ function onToolSelected(p) {
   }
   const ui = uiApi(S.ctx);
   if (next === 'transit:stop') ui?.setStatus?.('Bus Stop — click a road to place ($400)');
+  else if (next === 'play:courier') ui?.setStatus?.('Courier — click a rooftop or street to start a delivery shift');
   else if (next === 'transit:line') ui?.setStatus?.('Bus Line — click stops in visiting order; Enter or click the first stop to close the loop');
-  else if (prev === 'transit:stop' || prev === 'transit:line' || prev === 'hazard:tornado' || prev === 'hazard:kaiju') ui?.setStatus?.(null);
+  else if (prev === 'transit:stop' || prev === 'transit:line' || prev === 'hazard:tornado' || prev === 'hazard:kaiju' || prev === 'play:courier') ui?.setStatus?.(null);
 }
 
 function onKeyDown(e) {

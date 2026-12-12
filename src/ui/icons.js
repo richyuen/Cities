@@ -164,6 +164,10 @@ export const icons = {
     <path d="M7.7 13.5h2.4l-1.5 3.1H7.2l.5-3.1z" fill="#8d9296" ${O}/>
     <path d="M7.2 16.6h1.4L8 20.6l-1-2 .2-2z" fill="${GREY}" ${O}/>`),
 
+  // courier: a tan parcel with tape and a motion streak
+  'play:courier': svg(`<path d="M2 9h4M1.5 12.5h4.5M2.5 16h3.5" stroke="${YEL}" stroke-width="2.2" stroke-linecap="round"/>
+    <rect x="7.5" y="6" width="14" height="13" rx="1.6" fill="${TAN}" ${O}/>
+    <path d="M14.5 6v13" stroke="${BROWN}" stroke-width="2.4"/><path d="M7.5 10h14" stroke="${BROWN}" stroke-width="1.4" opacity=".55"/>`),
   // one-way street: dark road plate with a lane arrow pointing up
   oneway: svg(`<rect x="2" y="2" width="20" height="20" rx="2" fill="${ROAD}" ${O}/>
     <path d="M12 19.5v-11" stroke="${WHITE}" stroke-width="1.3" stroke-dasharray="2.4 2"/>
