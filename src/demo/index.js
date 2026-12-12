@@ -14,6 +14,7 @@
 // applied and merged *before* the boot screen lifts — `ready` means the complete city is on screen, not a
 // half-built one that fills in over the next ~6 s (r1 review item 1).
 import { buildCity, buildDowntownOnly } from './citygen.js';
+import { captureCity, clearForWatch, createWatch } from './watch.js';
 import { placeSetPieces, stampParkLand, dressHouseYard, infillAround, chooseCameras, heroCameras, occlusion } from './setpieces.js';
 
 let S = null;
@@ -26,6 +27,32 @@ function setPieceCamera(type) {
   const e = row && S.ctx.modules.get('props')?.api?.setPieces?.().find((p) => p.id === row.id);
   const cam = e && heroCameras(S.ctx, e, row.house)[row.camera || 'hero'];
   return cam || { pos: [250, 200, -120], target: [-60, 0, -430], fov: 46 };
+}
+
+/** Public transport: a starter bus loop around downtown, placed through the transit module's own api (so it costs
+ * money and behaves exactly like a player-built line). The six stops trace a clockwise block loop whose every turn
+ * is a right turn, so lane 0 serves the whole route. Also the watch's last step (watch.js). */
+function addBusLine(ctx) {
+  const transitApi = ctx.modules.get('transit')?.api;
+  let busStops = 0, busLine = false;
+  if (transitApi) {
+    const stopPts = [[-2, 60], [-2, 160], [-60, 198], [-98, 160], [-98, 60], [-60, 2]];
+    const stopIds = [];
+    for (const [x, z] of stopPts) { const r = transitApi.placeStop(x, z); if (r?.ok) stopIds.push(r.id); }
+    busStops = stopIds.length;
+    if (stopIds.length >= 2) busLine = !!transitApi.createLine(stopIds)?.ok;
+  }
+  return { busStops, busLine };
+}
+
+/** Watch mode (?watch=1, watch.js): generate the same city (no set-pieces, no warm-up), copy it out and clear the
+ * world, so the watch can lay it back down live from empty land. */
+function seedForWatch(ctx, rng) {
+  const stats = buildCity(ctx, rng, { setPieces: false });
+  ctx.modules.get('traffic')?.api?.setDensity?.(0.8);
+  const snap = captureCity(ctx);
+  clearForWatch(ctx, snap);
+  return { stats, snap };
 }
 
 /** Seed everything both the full game and the showcase need: city, traffic density, transit loop, warm-up and
@@ -42,18 +69,7 @@ function seed(ctx, rng) {
   // (still under the pool cap) reads populated from the air without jamming the street shots.
   ctx.modules.get('traffic')?.api?.setDensity?.(0.8);
 
-  // Public transport: a starter bus loop around downtown, placed through the transit module's own api (so it
-  // costs money and behaves exactly like a player-built line). The six stops trace a clockwise block loop whose
-  // every turn is a right turn, so lane 0 serves the whole route.
-  const transitApi = ctx.modules.get('transit')?.api;
-  let busStops = 0, busLine = false;
-  if (transitApi) {
-    const stopPts = [[-2, 60], [-2, 160], [-60, 198], [-98, 160], [-98, 60], [-60, 2]];
-    const stopIds = [];
-    for (const [x, z] of stopPts) { const r = transitApi.placeStop(x, z); if (r?.ok) stopIds.push(r.id); }
-    busStops = stopIds.length;
-    if (stopIds.length >= 2) busLine = !!transitApi.createLine(stopIds)?.ok;
-  }
+  const { busStops, busLine } = addBusLine(ctx);
 
   // Polish (optional per the brief): a freshly-seeded city starts at 0 population/jobs — every building is
   // empty until simulation ticks enough times to grow occupancy. Warm the (pure, deterministic) economy model
@@ -148,6 +164,13 @@ export default {
     }
     const rng = ctx.rng.fork('demo');
     const t0 = performance.now();
+    if (ctx.params?.get?.('watch') === '1' && !ctx.showcase) {
+      const { stats, snap } = seedForWatch(ctx, rng);
+      S = { ctx, stats, watch: createWatch(ctx, snap, { addBusLine: () => addBusLine(ctx) }) };
+      ctx.log(`[demo] watch mode: city of ${snap.buildings.length} buildings and ${snap.roads.length} roads captured in `
+        + `${(performance.now() - t0).toFixed(1)} ms, ${S.watch.plan.steps.length} steps to build it`);
+      return;
+    }
     const { stats, busStops, busLine, levelUps, detailSettled } = seed(ctx, rng);
     S = { ctx, stats };
     const ms = (performance.now() - t0).toFixed(1);
@@ -165,7 +188,12 @@ export default {
       + `${(stats.setPieces || []).filter((r) => r.placed).length} set-pieces (${(stats.setPieces || []).map((r) => `${r.id}${r.placed ? '@' + r.block + '/' + r.corner + ':' + r.camera : ':skipped'}`).join(' ') || 'off'})`);
   },
 
+  update(dt) {
+    S?.watch?.update(dt);
+  },
+
   dispose() {
+    S?.watch?.dispose();
     // demo owns no scene objects and no world data of its own (roads/zoning/buildings/props/simulation each own
     // and clean up their own rendered state and — via world.clearContent() — the shared world data). Nothing to do.
     S = null;
@@ -189,6 +217,8 @@ export default {
 
   api: {
     stats() { return S ? S.stats : null; },
+    /** Watch mode (?watch=1) only, else null: { state, skipToEnd(), stop(), setSpeed(n), setPaused(b), setDirector(b) }. */
+    watch() { return S?.watch || null; },
     /** LOOP cycle 5: the sited set-pieces with the live registry entry and the chosen hero camera:
      * [{ type, id, x, z, rot, w, d, block, corner, placed, house, camera: 'hero'|'heroAlt', cam: {pos,target,fov},
      *    hero, heroAlt, occlusion }]. `hero` / `heroAlt` / `cam` are setpieces.js heroCameras() - exactly what the

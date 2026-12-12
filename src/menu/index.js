@@ -124,6 +124,8 @@ const nav = {
   confirm: (opts) => S.confirmHost.confirm(opts),
   notify: (text, kind = 'info') => modApi(S.ctx, 'ui')?.notify?.(text, kind),
   reloadNewCity(seed, name, blank) { location.assign(buildReloadUrl({ seed, city: name, exclude: blank ? 'demo' : null })); },
+  /** Watch the demo city get built from empty land (demo/watch.js). Same seed, so the land is the same. */
+  reloadWatch() { const url = buildReloadUrl({ seed: S.ctx.seed, city: S.ctx.params?.get('city') || null }); url.searchParams.set('watch', '1'); location.assign(url); },
   reloadLoadCity(slot) { location.assign(buildReloadUrl({ seed: slot.seed, city: slot.name, load: slot.slotId, exclude: slot.demoActive === false ? 'demo' : null })); },
 };
 
@@ -146,6 +148,8 @@ function onKey(e) {
 }
 
 function applyPendingLoad(ctx) {
+  // Watch mode (demo/watch.js) plays straight away: no title screen over the build.
+  if (ctx.params.get('watch') === '1' && !ctx.params.get('load')) return;
   const slotId = ctx.params.get('load');
   const save = slotId ? readSlot(slotId) : null;
   if (!save) {

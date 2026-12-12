@@ -20,6 +20,7 @@ export function renderTitleScreen(ctx, nav) {
     h('div', { class: 'lc-menu-list lc-menu-title-list' },
       item('Continue', icons.play, () => nav.resume(), { primary: true }),
       item('New City', icons.plus, () => nav.push('newCity')),
+      item('Watch a City Grow', icons.eye, () => nav.reloadWatch()),
       item('Load City', icons.folder, () => nav.push('saveLoad'), { disabled: !hasSaves }),
       item('Options', icons.gear, () => nav.push('options')),
       item('Credits', icons.info, () => nav.push('credits'))));

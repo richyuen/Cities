@@ -248,6 +248,17 @@ const api = {
     regenerateBuilding(S.ctx, b);
     return true;
   },
+  /** The demo's watch mode: true while a chunk re-merge is pending or under way, so a caller adding buildings in
+   * batches can wait for the last batch to be drawn before it starts the next (a chunk touched mid-rebuild restarts
+   * its re-merge, so a steady drip of additions could keep a chunk from ever finishing). */
+  busy() { return !!S.batcher && (S.batcher.dirtyChunks.size > 0 || !!S.batcher._rebuild); },
+  /** Play the yellow construction flash over a building (the one a level-up shows). Purely visual. */
+  flash(id) {
+    const b = S.ctx?.world.buildings.get(id);
+    if (!b) return false;
+    spawnConstructionFlash(S.ctx, b);
+    return true;
+  },
   /** Put zoned, empty lots ([{ i, j }]) at the front of the growth queue, as if the player had just zoned them: the
    * growth pass builds on such land first and does not wait for demand to clear GROWTH_DEMAND_GATE (it still needs
    * demand above zero and a road next to the lot). Used after a disaster so a mature city, whose demand idles

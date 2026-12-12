@@ -78,6 +78,7 @@ export const CSS = `
 .lc-menu-title-list .lc-menu-item:nth-child(3) { transition-delay: 0.15s; }
 .lc-menu-title-list .lc-menu-item:nth-child(4) { transition-delay: 0.2s; }
 .lc-menu-title-list .lc-menu-item:nth-child(5) { transition-delay: 0.25s; }
+.lc-menu-title-list .lc-menu-item:nth-child(6) { transition-delay: 0.3s; }
 .lc-menu-title-list .lc-menu-item::before {
   content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 0; border-radius: 2px;
   background: var(--lc-yellow); transform: translateY(-50%); transition: height 0.18s ease;
