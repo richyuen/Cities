@@ -1,54 +1,81 @@
-// demo/watch — "Watch it grow" (?watch=1): the demo city built live from empty ground, with a camera director and
-// captions, the way Warism's Watch History plays a war out by itself.
+// demo/watch — "Watch it grow" (?watch=1): a city grown live from empty ground by the game's own rules, with a
+// camera director and captions, the way Warism's Watch History plays a war out by itself.
 //
-// How it works: index.js generates the shipped demo city exactly as usual (buildCity, no set-pieces, no warm-up),
-// captureCity() copies it out (roads, zoning, parks, buildings), the world is cleared and the simulation reset, and
-// then createWatch() lays the same city back down a piece at a time through the public World mutators (the same
-// replay menu/serialize.js uses for Load): each district's streets one by one, its power and water, then its
-// blocks, nearest the district's heart first, each block's zoning, parks, alleys, civic buildings and buildings in
-// one frame. Every other module reacts through world events as it does for a player's edits: roads mesh, traffic
-// drives the new streets, props dress them, the simulation counts the people moving in, and the normal growth pass
-// fills leftover zoned gaps on its own.
+// How it works: index.js generates the shipped demo city as usual (buildCity, no set-pieces, no warm-up) only to
+// use it as a street plan. captureCity() copies out its roads, zoning, parks and civic buildings, the world is
+// cleared and the simulation reset (a new city's $50,000), and createWatch() then plays it the way a player would,
+// one decision at a time, with the money the city actually has:
+//  - streets: it buys the planned street that opens the most land per dollar, weighted by RCI demand for that
+//    land and by how close it is to the city so far (tools' price per metre, bridges at 3x); a street that opens no
+//    land (the highway, connectors) waits until nothing better is left. It buys the next street only once the lots
+//    it opened before have mostly filled, or a while has passed, as a player expands when land runs out;
+//    (the plan's lanes count as streets: they are how the industrial estate is reached);
+//  - zoning: once a block's first street is in, the block's planned zoning and parks go in (both free, as in the
+//    game; cells under a planned service stay unzoned);
+//  - services: when enough grown buildings lack power, water, a school, police, a fire station or a clinic (the
+//    simulation's coverage grids), it buys the one that would serve the most of them, at the old city's site or,
+//    when that is built over or far away, at a free road-side spot by the thickest unserved cluster (tools' stamp
+//    prices). It saves up for a service before it buys more streets;
+//  - taxes: once a day it raises rates a point while profit is thin (the game's city services cost grows with
+//    population, so a big city needs ~11%) and lowers them again when comfortable; no new streets while losing money;
+//  - the downtown bus loop, once enough people live there.
+// No house, shop or factory is placed: the normal growth pass builds them where RCI demand allows and the
+// simulation levels them up, so how fast the city grows, what it grows and when the money comes in are the game's.
+// Planned services the city never needs are never built.
 //
-// Pacing: buildings are added in whole-block batches and the next batch waits until buildings' chunk re-merge has
-// finished (buildings.api.busy()), because a chunk touched mid-rebuild restarts its merge (a steady drip of single
-// buildings could keep a quarter of the map from ever being redrawn).
-//
-// The camera is driven only while the director is on (ARCHITECTURE §2: demo may move the camera in watch mode);
-// any drag, wheel or WASD on the map hands it back to the player, and the Director button takes it again.
+// Pacing: everything waits in game seconds, so the speed buttons (which set clock.timeScale) speed up the whole
+// game. The camera is driven only while the director is on (ARCHITECTURE §2: demo may move the camera in watch
+// mode); any drag, wheel or WASD on the map hands it back to the player, and the Director button takes it again.
 
-const TILE = 100;            // metres: one block-sized batch (downtown's street grid is exactly 100 m)
+const TILE = 100;            // metres: one block (downtown's street grid is exactly 100 m)
 const UTILITY = new Set(['power_plant', 'water_tower']);
 const CIVIC = new Set(['fire_department', 'police_station', 'school', 'hospital']);
-const SPEEDS = [1, 2, 4];
-const PACE = { title: 2.6, roads: 0.32, tile: 1.1, bus: 2.4, maxWait: 6 }; // seconds at 1x
-const ROADS_PER_STEP = 2;
+// Prices as the player pays them: tools/index.js PRICE_PER_M, BRIDGE_COST_MULTIPLIER and UTILITY_DEF costs,
+// transit/index.js STOP_COST and LINE_COST (the bus line charges itself). Keep in step with those.
+const PRICE_PER_M = { street: 100, avenue: 200, highway: 400, path: 20 };
+const BRIDGE_MUL = 3;
+const STAMP_COST = { power_plant: 8000, water_tower: 4000, fire_department: 6000, police_station: 5000, school: 5000, hospital: 8000 };
+const BUS_COST = 6 * 400 + 2000;
+// When a service is worth buying: grown buildings it would serve, and population first (simulation coverage
+// layers and Chebyshev radii in cells, simulation/model.js).
+const SERVICE = {
+  power_plant: { layer: 'power', radius: 18, need: 10, pop: 100, label: 'a power plant' },
+  water_tower: { layer: 'water', radius: 14, need: 10, pop: 100, label: 'a water tower' },
+  school: { layer: 'school', radius: 14, need: 12, pop: 300, label: 'a school' },
+  police_station: { layer: 'police', radius: 14, need: 12, pop: 600, label: 'a police station' },
+  fire_department: { layer: 'fire', radius: 14, need: 12, pop: 600, label: 'a fire station' },
+  hospital: { layer: 'hospital', radius: 16, need: 16, pop: 1200, label: 'a clinic' },
+};
+const BUS_POP = 1200;
+const START = [-205, 0]; // where the first street goes (see bestRoad)
+const SPEEDS = [1, 4, 16, 64];
+const PACE = { title: 2.6, road: 0.6, service: 2, bus: 2.4, idle: 1 }; // game seconds
+// Buy the next street once at most GATE_LOTS zoned, road-side lots are still empty, or after GATE_MAX game seconds.
+const GATE_LOTS = 30;
+const GATE_MAX = 90;
+// Money kept back: a street is bought only if this much is left after it.
+const STREET_RESERVE = 3000;
 
 /** Districts in build order. `test` sorts a point into a district (first match wins, outskirts takes the rest);
  * the highway chapter holds the highway and its ramps whatever their position. Boxes follow demo/citygen.js. */
 const DISTRICTS = [
   { id: 'downtown', centre: [0, 0], test: (x, z) => Math.abs(x) <= 205 && Math.abs(z) <= 205,
-    roads: ['Breaking ground', 'Two avenues cross on empty land, and a grid of streets grows out from them.'],
-    util: ['Power and water', 'A power plant and water towers come on before anyone moves in.'],
-    fill: ['Downtown rises', 'Shops and flats fill the blocks around Central Park, one block at a time.'] },
+    roads: ['Breaking ground', 'A first street on empty land, paid for out of a new city\'s $50,000.'],
+    fill: ['Downtown grows', 'Blocks are zoned as their streets go in, and buildings grow only where people want them.'] },
   { id: 'suburb', centre: [0, -390], test: (x, z) => z < -205 && z > -600 && Math.abs(x) <= 660,
-    roads: ['The suburbs', 'Streets push out past downtown, with room for houses and gardens.'],
-    util: ['Services for the suburbs', 'More power and water, so the new streets are ready for families.'],
-    fill: ['Neighbourhoods fill in', 'Houses go up street by street, with schools and parks between them.'] },
+    roads: ['The suburbs', 'With taxes coming in, streets push out past downtown.'],
+    fill: ['Neighbourhoods fill in', 'Houses grow on the new lots, and schools help them grow bigger.'] },
   { id: 'highway', centre: [-100, -560], test: () => false,
-    roads: ['The highway', 'A highway along the edge of town, with ramps down onto the industrial avenue.'] },
+    roads: ['The highway', 'The city pays for a highway along the edge of town, at $400 a metre.'] },
   { id: 'industrial', centre: [-410, 0], test: (x, z) => x < -205 && Math.abs(z) <= 205,
-    roads: ['The industrial district', 'The land west of downtown is graded flat for a grid of wide streets.'],
-    util: ['Power for industry', 'Plants and towers go up first, ready for the factories.'],
-    fill: ['Factories open', 'Workshops and factories bring the jobs the new residents need.'] },
+    roads: ['The industrial district', 'Wide streets west of downtown, for the jobs the new residents need.'],
+    fill: ['Factories open', 'Industry grows where workers are looking for jobs.'] },
   { id: 'waterfront', centre: [400, 0], test: (x, z) => x > 205 && Math.abs(z) <= 205,
     roads: ['The waterfront', 'Downtown\'s streets run on east to the bay.'],
-    util: ['Power by the bay', 'Power and water for the waterfront blocks.'],
-    fill: ['Life by the water', 'Waterfront blocks, a park on the shore, and a pier out over the bay.'] },
+    fill: ['Life by the water', 'Waterfront blocks are zoned as their streets go in.'] },
   { id: 'outskirts', centre: [0, 0], test: () => true,
-    roads: ['Joining it all up', 'Connector roads stitch the districts into one city.'],
-    util: ['Last services', 'Power and water for the edges of town.'],
-    fill: ['The outskirts', 'Houses and green belts fill the land between the districts.'] },
+    roads: ['The outskirts', 'Connector roads reach out to the land between the districts.'],
+    fill: ['The outskirts fill in', 'Homes and green belts grow along the new roads.'] },
 ];
 
 const fmt = (n) => Math.round(n).toLocaleString('en-US');
@@ -85,83 +112,69 @@ export function clearForWatch(ctx, snap) {
   ctx.modules.get('simulation')?.api?.reset?.();
 }
 
-/** Turn the snapshot into an ordered list of steps (district title, road batches, block batches, bus, finale). */
+/** What a road costs the player (tools' price per metre, bridges at 3x). */
+export function roadCost(r) {
+  const len = Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
+  return Math.round(len * (PRICE_PER_M[r.kind] ?? 100) * (r.bridge ? BRIDGE_MUL : 1));
+}
+
+const nodeKey = (p) => `${Math.round(p.x * 2)},${Math.round(p.z * 2)}`;
+
+/** The snapshot as a plan the watch can choose from: streets (with the planned zone cells each one would put beside
+ * a road, and the blocks those cells are in), blocks (zoning and parks) and services. Houses, shops and
+ * factories are not in the plan: growth builds them. */
 export function planWatch(ctx, snap) {
-  const world = ctx.world, W = world.size.w;
+  const world = ctx.world, W = world.size.w, H = world.size.h, cs = world.cellSize;
   const districtOf = (x, z) => {
     for (let k = 0; k < DISTRICTS.length; k++) if (DISTRICTS[k].id !== 'highway' && DISTRICTS[k].test(x, z)) return k;
     return DISTRICTS.length - 1;
   };
+  const highway = DISTRICTS.findIndex((d) => d.id === 'highway');
   const tileKey = (x, z) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
-  const per = DISTRICTS.map(() => ({ roads: [], utils: [], tiles: new Map() }));
-  const tileOf = (d, x, z) => {
+  const blocks = new Map();
+  const blockAt = (x, z) => {
     const key = tileKey(x, z);
-    let t = per[d].tiles.get(key);
+    let t = blocks.get(key);
     if (!t) {
       const [tx, tz] = key.split(',').map(Number);
-      t = { key, x: (tx + 0.5) * TILE, z: (tz + 0.5) * TILE, paths: [], parks: [], zones: [], buildings: [] };
-      per[d].tiles.set(key, t);
+      t = { key, x: (tx + 0.5) * TILE, z: (tz + 0.5) * TILE, district: districtOf((tx + 0.5) * TILE, (tz + 0.5) * TILE), zones: [], parks: [] };
+      blocks.set(key, t);
     }
     return t;
   };
-  const highway = DISTRICTS.findIndex((d) => d.id === 'highway');
+  const zoneAt = new Map(); // cell index -> { i, j, zone, density, block }
+  // Cells under a planned service stay unzoned, or growth would build homes there before the city can afford it.
+  const reserved = new Set();
+  for (const b of snap.buildings) if (!b.zone && SERVICE[b.kind]) for (let j = b.j; j < b.j + b.d; j++) for (let i = b.i; i < b.i + b.w; i++) reserved.add(j * W + i);
+  for (const z of snap.zones) { if (reserved.has(z.j * W + z.i)) continue; const p = world.cellToWorld(z.i, z.j); const t = blockAt(p.x, p.z); const rec = { ...z, block: t }; t.zones.push(rec); zoneAt.set(z.j * W + z.i, rec); }
+  for (const p of snap.parks) { const w = world.cellToWorld(p.i, p.j); blockAt(w.x, w.z).parks.push(p); }
+
+  const roads = [];
   for (const r of snap.roads) {
     const mx = (r.a.x + r.b.x) / 2, mz = (r.a.z + r.b.z) / 2;
-    if (r.kind === 'highway' || r.oneway) { per[highway].roads.push({ ...r, mx, mz }); continue; }
-    const d = districtOf(mx, mz);
-    if (r.kind === 'path') tileOf(d, mx, mz).paths.push(r);
-    else per[d].roads.push({ ...r, mx, mz });
+    const rr = { ...r, mx, mz, cost: roadCost(r), ka: nodeKey(r.a), kb: nodeKey(r.b), built: false, near: [], blocks: new Set() };
+    rr.district = r.kind === 'highway' || r.oneway ? highway : districtOf(mx, mz);
+    // Planned zone cells whose centre lies within ~1.3 cells of the street: the land it opens to growth.
+    const c0 = world.worldToCell(Math.min(r.a.x, r.b.x) - 2 * cs, Math.min(r.a.z, r.b.z) - 2 * cs);
+    const c1 = world.worldToCell(Math.max(r.a.x, r.b.x) + 2 * cs, Math.max(r.a.z, r.b.z) + 2 * cs);
+    const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, L2 = dx * dx + dz * dz || 1;
+    for (let j = Math.max(0, c0.j); j <= Math.min(H - 1, c1.j); j++) for (let i = Math.max(0, c0.i); i <= Math.min(W - 1, c1.i); i++) {
+      const z = zoneAt.get(j * W + i);
+      if (!z) continue;
+      const p = world.cellToWorld(i, j);
+      const t = Math.max(0, Math.min(1, ((p.x - r.a.x) * dx + (p.z - r.a.z) * dz) / L2));
+      if (Math.hypot(p.x - (r.a.x + t * dx), p.z - (r.a.z + t * dz)) <= cs * 1.3) { rr.near.push(j * W + i); rr.blocks.add(z.block); }
+    }
+    roads.push(rr);
   }
-  // A building's cells go in with the building's own block, so no zoned-but-empty cell of it is left for the growth
-  // pass to build on before the building arrives.
-  const owner = new Map();
+  const services = [];
   for (const b of snap.buildings) {
+    if (b.zone || !SERVICE[b.kind]) continue; // homes, shops, factories: growth's job
     const c = buildingCentre(world, b);
-    const d = districtOf(c.x, c.z);
-    if (UTILITY.has(b.kind)) { per[d].utils.push(b); continue; }
-    const t = tileOf(d, c.x, c.z);
-    t.buildings.push(b);
-    for (let j = b.j; j < b.j + b.d; j++) for (let i = b.i; i < b.i + b.w; i++) owner.set(j * W + i, t);
+    services.push({ rec: { ...b }, kind: b.kind, cost: STAMP_COST[b.kind] ?? 0, ci: b.i + (b.w - 1) / 2, cj: b.j + (b.d - 1) / 2, x: c.x, z: c.z, built: false });
   }
-  for (const z of snap.zones) {
-    let t = owner.get(z.j * W + z.i);
-    if (!t) { const p = world.cellToWorld(z.i, z.j); t = tileOf(districtOf(p.x, p.z), p.x, p.z); }
-    t.zones.push(z);
-  }
-  for (const p of snap.parks) { const w = world.cellToWorld(p.i, p.j); tileOf(districtOf(w.x, w.z), w.x, w.z).parks.push(p); }
-
-  const steps = [];
-  let totalBuildings = 0;
-  DISTRICTS.forEach((dist, d) => {
-    const P = per[d];
-    const tiles = [...P.tiles.values()].filter((t) => t.buildings.length || t.parks.length || t.paths.length || t.zones.length);
-    if (!P.roads.length && !P.utils.length && !tiles.length) return;
-    const [cx, cz] = dist.centre;
-    const near = (x, z) => Math.hypot(x - cx, z - cz);
-    // Whole district framing for the title card.
-    const pts = [...P.roads.map((r) => [r.mx, r.mz]), ...tiles.map((t) => [t.x, t.z]), ...P.utils.map((b) => { const c = buildingCentre(world, b); return [c.x, c.z]; })];
-    steps.push({ kind: 'title', caption: dist.roads, district: dist.id, focus: boundsFocus(pts) });
-    P.roads.sort((p, q) => (near(p.mx, p.mz) - near(q.mx, q.mz)) || (p.mx - q.mx) || (p.mz - q.mz));
-    const placed = [];
-    for (let k = 0; k < P.roads.length; k += ROADS_PER_STEP) {
-      const roads = P.roads.slice(k, k + ROADS_PER_STEP);
-      for (const r of roads) placed.push([r.a.x, r.a.z], [r.b.x, r.b.z]);
-      steps.push({ kind: 'roads', roads, focus: boundsFocus(placed) });
-    }
-    if (P.utils.length && dist.util) {
-      const cs = P.utils.map((b) => { const c = buildingCentre(world, b); return [c.x, c.z]; });
-      steps.push({ kind: 'tile', caption: dist.util, tile: { paths: [], parks: [], zones: [], buildings: P.utils }, focus: boundsFocus(cs, 90) });
-      totalBuildings += P.utils.length;
-    }
-    tiles.sort((p, q) => (near(p.x, p.z) - near(q.x, q.z)) || (p.x - q.x) || (p.z - q.z));
-    tiles.forEach((t, k) => {
-      t.buildings.sort((p, q) => (CIVIC.has(q.kind) - CIVIC.has(p.kind)) || ((p.level || 1) - (q.level || 1)) || (p.j - q.j) || (p.i - q.i));
-      totalBuildings += t.buildings.length;
-      steps.push({ kind: 'tile', caption: k === 0 ? dist.fill : null, tile: t, focus: { x: t.x, z: t.z, r: 120 } });
-    });
-  });
-  steps.push({ kind: 'bus', caption: ['The first bus line', 'Six stops loop around downtown, and the first buses start their rounds.'], focus: { x: -50, z: 100, r: 180 } });
-  return { steps, totalBuildings, totalRoads: snap.roads.length };
+  const totalCost = roads.reduce((n, r) => n + r.cost, 0);
+  return { roads, blocks, services, zoneAt, totalRoads: roads.length, totalCost };
 }
 
 function boundsFocus(pts, minR = 120) {
@@ -188,6 +201,7 @@ body.dw-active .lc-show-ui { display: none !important; }
 .dw-bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,.14); margin-top: 10px; overflow: hidden; }
 .dw-bar i { display: block; height: 100%; width: 0; background: var(--dw-yellow); transition: width .4s; }
 .dw-stats { display: flex; justify-content: center; gap: 22px; margin-top: 8px; font-size: 12px; opacity: .85; }
+.dw-status { margin-top: 6px; min-height: 16px; font-size: 12px; color: var(--dw-yellow); opacity: .9; }
 .dw-stats b { font: 800 15px/1 var(--dw-display); font-variant-numeric: tabular-nums; margin-right: 4px; color: #fff; }
 .dw-ctl { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 7px; border-radius: 14px;
   background: var(--dw-bg); box-shadow: 0 4px 0 rgba(0,0,0,.25); pointer-events: auto; }
@@ -213,11 +227,16 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 export function createWatch(ctx, snap, { addBusLine } = {}) {
   const world = ctx.world;
   const plan = planWatch(ctx, snap);
+  const roadsLeftNow = () => plan.roads.reduce((n, r) => n + (r.built ? 0 : 1), 0);
   const city = ctx.params?.get?.('city') || 'Brickport';
   const mod = (id) => { const m = ctx.modules.get(id); return m?.status === 'ok' ? m.api : null; };
+  const simApi = () => mod('simulation');
+  // getBudget().money is the live treasury; getStats() only refreshes once a simulation tick.
+  const money = () => { const sim = simApi(); const m = sim?.getBudget?.()?.money ?? sim?.getStats?.()?.money; return Number.isFinite(m) ? m : 0; };
+  const usd = (n) => `${n < 0 ? '-' : ''}$${fmt(Math.abs(n))}`;
   const S = {
-    idx: 0, wait: 0.8, waitedBusy: 0, speed: 1, paused: false, done: false, finished: false, director: true,
-    built: 0, roads: 0, caption: null, captionAt: -1,
+    idx: 0, wait: 0.8, waitedBusy: 0, waitedGate: 0, speed: 4, paused: false, done: false, finished: false, director: true,
+    built: 0, roads: 0, spent: 0, caption: null, captionAt: -1, status: '', gameTime: 0, emptyLots: 0, lotsAcc: 1,
     cam: null, az: -0.75, focus: { x: 0, z: 0, r: 520 },
     prevClockPaused: ctx.clock.paused, prevHud: true, unsub: [],
   };
@@ -230,18 +249,18 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
   const cap = el('div', 'dw-cap');
   const kick = el('div', 'dw-kick', `Watching ${escapeHtml(city)} grow`);
   const title = el('div', 'dw-title', 'Empty land');
-  const line = el('div', 'dw-line', 'Nothing here yet. Watch a city grow from scratch.');
+  const line = el('div', 'dw-line', 'Nothing here yet. Watch a city grow from scratch, by the game\'s own rules.');
   const bar = el('div', 'dw-bar', '<i></i>');
   const stats = el('div', 'dw-stats');
-  cap.append(kick, title, line, bar, stats);
+  const status = el('div', 'dw-status');
+  cap.append(kick, title, line, bar, stats, status);
   const ctl = el('div', 'dw-ctl');
   const btn = (label, fn, tip) => { const b = el('button', '', label); b.title = tip || ''; b.addEventListener('click', fn); return b; };
   const pauseBtn = btn('Pause', () => setPaused(!S.paused), 'Pause or resume the build');
-  const speedBtns = SPEEDS.map((s) => btn(`${s}x`, () => setSpeed(s), `Build at ${s}x speed`));
+  const speedBtns = SPEEDS.map((s) => btn(`${s}x`, () => setSpeed(s), `Run the game at ${s}x speed`));
   const dirBtn = btn('Director', () => setDirector(!S.director), 'Let the camera follow the build by itself');
-  const skipBtn = btn('Skip to end', () => skipToEnd(), 'Finish the city now');
   const takeBtn = btn('Play from here', () => stop(), 'Stop watching and play the city as it stands');
-  ctl.append(pauseBtn, el('span', 'dw-sep'), ...speedBtns, el('span', 'dw-sep'), dirBtn, el('span', 'dw-sep'), skipBtn, takeBtn);
+  ctl.append(pauseBtn, el('span', 'dw-sep'), ...speedBtns, el('span', 'dw-sep'), dirBtn, el('span', 'dw-sep'), takeBtn);
   root.append(cap, ctl);
   (document.body).append(root);
   document.body.classList.add('dw-active');
@@ -264,7 +283,7 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
   // Start in the morning, at the build's pace.
   ctx.clock.set?.(7.25);
   ctx.clock.paused = false;
-  setSpeed(1);
+  setSpeed(S.speed);
   refresh();
 
   function setSpeed(s) {
@@ -292,11 +311,27 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     setTimeout(() => { title.textContent = c[0]; line.textContent = c[1]; cap.classList.remove('dw-fade'); }, 300);
   }
 
+  function setStatus(t) { if (t !== S.status) { S.status = t; status.textContent = t; } }
+
   function refresh() {
-    const pop = mod('simulation')?.getStats?.()?.population ?? 0;
-    const pct = plan.steps.length ? Math.min(100, (S.idx / plan.steps.length) * 100) : 100;
+    const pop = simApi()?.getStats?.()?.population ?? 0;
+    const pct = plan.totalRoads ? Math.min(100, ((plan.totalRoads - roadsLeftNow()) / plan.totalRoads) * 100) : 100;
     bar.firstChild.style.width = `${pct.toFixed(1)}%`;
-    stats.innerHTML = `<span><b>${fmt(S.roads)}</b>roads</span><span><b>${fmt(ctx.world.buildings.size)}</b>buildings</span><span><b>${fmt(pop)}</b>people</span>`;
+    const day = 1 + Math.floor(S.gameTime / (ctx.clock.dayLengthSec || 600));
+    stats.innerHTML = `<span><b>${fmt(day)}</b>day</span><span><b>${fmt(ctx.world.buildings.size)}</b>buildings</span><span><b>${fmt(pop)}</b>people</span><span><b>${usd(money())}</b>in the bank</span>`;
+  }
+
+  /** Zoned cells beside a road that nothing has grown on yet (the growth pass only builds beside a road). */
+  function countEmptyLots() {
+    const W = world.size.w, H = world.size.h, cells = world.cells;
+    const isRoad = (i, j) => i >= 0 && j >= 0 && i < W && j < H && cells[j * W + i].type === 'road';
+    let n = 0;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const c = cells[j * W + i];
+      if (!c.zone || c.buildingId || c.type !== 'zone') continue;
+      if (isRoad(i - 1, j) || isRoad(i + 1, j) || isRoad(i, j - 1) || isRoad(i, j + 1)) n++;
+    }
+    return n;
   }
 
   // --- step execution ---
@@ -310,47 +345,295 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     }
     return true;
   }
-  function runStep(step, { flash = true } = {}) {
-    if (step.caption) setCaption(step.caption);
-    if (step.kind === 'roads') { for (const r of step.roads) addRoad(r); return PACE.roads; }
-    if (step.kind === 'title') return PACE.title;
-    if (step.kind === 'bus') { try { addBusLine?.(); } catch (e) { ctx.log('[demo] watch: bus line failed', e); } return PACE.bus; }
-    if (step.kind === 'tile') {
-      const t = step.tile;
+  function pay(cost) {
+    if (cost <= 0) return true;
+    const sim = simApi();
+    if (!sim?.spend) return true;
+    if (!sim.spend(cost)) return false;
+    S.spent += cost;
+    return true;
+  }
+
+  // --- the player's decisions ---
+  const served = new Set();      // planned zone cells that have a street beside them
+  const builtNodes = new Set();  // street ends already in
+  const visited = new Set();     // districts whose title card has been shown
+  const filled = new Set();      // districts whose first block has been zoned
+  let roadsLeft = plan.roads.length;
+
+  const moves = [];
+  const lastBuilt = {};
+  function note(m) { moves.push(`d${1 + Math.floor(S.gameTime / (ctx.clock.dayLengthSec || 600))} ${m}`); if (moves.length > 400) moves.shift(); }
+  function weightOf(zone, demand) { return 0.1 + (demand?.[zone] ?? 0.5); }
+
+  // Streets meeting at each street end, for the look-ahead below.
+  const atNode = new Map();
+  for (const r of plan.roads) for (const k of [r.ka, r.kb]) { if (!atNode.has(k)) atNode.set(k, []); atNode.get(k).push(r); }
+
+  /** The planned street worth buying next, or null when none is left. A street is scored by the best land per
+   * dollar along a run of up to four unbuilt streets starting with it, so the city will pay for a street that
+   * opens little when it leads to land people want (the first factories, out past downtown). */
+  let roadPick = null, roadPickAt = -1e9;
+  function bestRoad() {
+    // Working this out walks many street runs, so it is redone only after a purchase or every few game seconds.
+    if (roadPick && !roadPick.built && S.gameTime - roadPickAt < 8) return roadPick;
+    roadPick = pickRoad(); roadPickAt = S.gameTime;
+    return roadPick;
+  }
+  function pickRoad() {
+    const demand = simApi()?.getDemand?.();
+    let cx = 0, cz = 0, n = 0;
+    const value = new Map();
+    for (const r of plan.roads) {
+      if (r.built) { cx += r.mx; cz += r.mz; n++; continue; }
+      let v = 0;
+      for (const c of r.near) if (!served.has(c)) v += weightOf(plan.zoneAt.get(c).zone, demand);
+      value.set(r, v);
+    }
+    if (n) { cx /= n; cz /= n; }
+    else {
+      // The first street: where homes and shops (downtown) meet factory land (the industrial district), so the
+      // first residents have jobs to go to. Downtown alone stalls at a few hundred people with no work for them.
+      let first = null, firstScore = -1;
+      for (const r of plan.roads) {
+        if (Math.hypot(r.mx - START[0], r.mz - START[1]) > 160) continue;
+        const kinds = new Set(r.near.map((c) => plan.zoneAt.get(c).zone));
+        if (!kinds.has('i') || kinds.size < 2) continue;
+        const sc = r.near.length / Math.max(1, r.cost);
+        if (sc > firstScore) { firstScore = sc; first = r; }
+      }
+      if (first) return first;
+    }
+    const runScore = (r) => {
+      let best = 0;
+      const walk = (road, from, v, cost, depth, seen) => {
+        v += value.get(road); cost += road.cost;
+        if (v > 0) best = Math.max(best, v / Math.max(1, cost));
+        if (depth >= 4) return;
+        const far = from === road.ka ? road.kb : road.ka;
+        for (const nx of atNode.get(far) || []) {
+          if (nx.built || seen.has(nx)) continue;
+          seen.add(nx); walk(nx, far, v, cost, depth + 1, seen); seen.delete(nx);
+        }
+      };
+      const starts = n ? [r.ka, r.kb].filter((k) => builtNodes.has(k)) : [r.ka, r.kb];
+      for (const k of starts.length ? starts : [r.ka]) walk(r, k, 0, 0, 1, new Set([r]));
+      return best;
+    };
+    let best = null, bestScore = -1;
+    for (const pass of [true, false]) { // connected streets first; a stray piece only when nothing joins on
+      for (const r of plan.roads) {
+        if (r.built) continue;
+        if (pass && n && !builtNodes.has(r.ka) && !builtNodes.has(r.kb)) continue;
+        const d = n ? Math.hypot(r.mx - cx, r.mz - cz) : Math.hypot(r.mx, r.mz);
+        const per = runScore(r);
+        // Land per dollar, nearer the city first; a street that leads to nothing comes last.
+        const score = per > 0 ? per * 1e4 / (1 + d / 600) : 1e-3 / (1 + d / 300) / (1 + r.cost / 1e4);
+        if (score > bestScore) { bestScore = score; best = r; }
+      }
+      if (best) break;
+    }
+    return best;
+  }
+
+  /** Put a block's planned zoning and parks in (its first street is in). */
+  function openBlock(t) {
+    if (!t.zonedDone) {
+      t.zonedDone = true;
       for (const p of t.parks) {
         const c = world.cellAt(p.i, p.j);
         if (c && c.type === 'none' && !c.buildingId) world.setCell(p.i, p.j, { type: 'park', parkKind: p.parkKind ?? undefined });
       }
-      for (const r of t.paths) addRoad(r);
       for (const z of t.zones) world.setZone(z.i, z.j, z.zone, z.density);
-      const ids = [];
-      for (const b of t.buildings) {
-        if (!fits(b)) continue;
-        const id = world.addBuilding({ ...b });
-        if (id) { ids.push(id); S.built++; }
-      }
-      if (flash) { const fx = mod('buildings'); for (const id of ids.slice(0, 32)) fx?.flash?.(id); }
-      return ids.length ? PACE.tile : 0.15;
+      if (t.zones.length && !filled.has(t.district)) { filled.add(t.district); setCaption(DISTRICTS[t.district].fill); }
     }
-    return 0;
   }
 
-  function skipToEnd() {
-    if (S.done) return;
-    while (S.idx < plan.steps.length) runStep(plan.steps[S.idx++], { flash: false });
-    finish();
+  /** Grown buildings that lack `layer` coverage (the simulation's coverage grid), as [i, j] cells. */
+  function unserved(layer) {
+    const grid = simApi()?.getCoverageGrid?.(layer);
+    if (!grid) return [];
+    const W = world.size.w, out = [];
+    for (const b of world.buildings.values()) if (b.zone && !grid[b.j * W + b.i]) out.push([b.i, b.j]);
+    return out;
+  }
+
+  /** The service most needed now ({ svc, def }), or null; looked up every few game seconds (it reads six
+   * coverage grids over every building). Power and water first. */
+  let svcCache = null, svcCheckAt = -1e9;
+  function neededService() {
+    if (S.gameTime - svcCheckAt < 3) return svcCache;
+    svcCheckAt = S.gameTime;
+    svcCache = findNeededService();
+    return svcCache;
+  }
+  function findNeededService() {
+    const pop = simApi()?.getStats?.()?.population ?? 0;
+    for (const kind of Object.keys(SERVICE)) {
+      const def = SERVICE[kind];
+      if (pop < def.pop) continue;
+      // The coverage grid catches up with a new service on the next simulation ticks: give it a moment.
+      if (S.gameTime - (lastBuilt[kind] ?? -1e9) < 60) continue;
+      const lack = unserved(def.layer);
+      if (lack.length < def.need) continue;
+      let best = null, bestValue = 0;
+      for (const sv of plan.services) {
+        if (sv.built || sv.kind !== kind || !fits(sv.rec)) continue;
+        let v = 0;
+        for (const [i, j] of lack) if (Math.max(Math.abs(i - sv.ci), Math.abs(j - sv.cj)) <= def.radius) v++;
+        if (v > bestValue) { bestValue = v; best = sv; }
+      }
+      if (best && bestValue >= Math.min(def.need, lack.length)) return { svc: best, def };
+      // The old city's site is built over or far from where people live now: find a free spot, as a player would.
+      const spot = findSpot(kind, def, lack);
+      if (spot) return { svc: spot, def };
+    }
+    return null;
+  }
+
+  /** A free spot for a new `kind` near the thickest cluster of `lack` (unserved buildings), or null. Prefers bare
+   * land beside a road; zoned but empty lots will do (their zoning is cleared when it is built). */
+  function findSpot(kind, def, lack) {
+    const tpl = plan.services.find((sv) => sv.kind === kind)?.rec;
+    if (!tpl || !lack.length) return null;
+    const R = def.radius;
+    const step = Math.max(1, Math.ceil(lack.length / 160));
+    let hub = null, hubN = 0;
+    for (let k = 0; k < lack.length; k += step) {
+      const [i, j] = lack[k];
+      let n = 0;
+      for (const [a, b] of lack) if (Math.max(Math.abs(a - i), Math.abs(b - j)) <= R) n++;
+      if (n > hubN) { hubN = n; hub = lack[k]; }
+    }
+    if (!hub || hubN < def.need) return null;
+    const w = tpl.w || 1, d = tpl.d || 1, reach = Math.floor(R / 2);
+    const cellOk = (i, j) => { const c = world.cellAt(i, j); return c && !c.buildingId && (c.type === 'none' || c.type === 'zone'); };
+    const nearRoad = (i, j) => {
+      for (let y = j - 1; y <= j + d; y++) for (let x = i - 1; x <= i + w; x++) {
+        if (x >= i && x < i + w && y >= j && y < j + d) continue;
+        const c = world.cellAt(x, y);
+        if (c && c.type === 'road') return true;
+      }
+      return false;
+    };
+    let best = null, bestScore = Infinity;
+    for (let j = hub[1] - reach; j <= hub[1] + reach; j++) for (let i = hub[0] - reach; i <= hub[0] + reach; i++) {
+      let ok = true, zoned = 0;
+      for (let y = j; y < j + d && ok; y++) for (let x = i; x < i + w; x++) {
+        if (!cellOk(x, y)) { ok = false; break; }
+        if (world.cellAt(x, y).zone) zoned++;
+      }
+      if (!ok || !nearRoad(i, j)) continue;
+      const score = Math.max(Math.abs(i - hub[0]), Math.abs(j - hub[1])) + zoned * 2;
+      if (score < bestScore) { bestScore = score; best = [i, j]; }
+    }
+    if (!best) return null;
+    const rec = { ...tpl, i: best[0], j: best[1] };
+    delete rec.id;
+    const c = buildingCentre(world, rec);
+    return { rec, kind, cost: STAMP_COST[kind] ?? 0, ci: rec.i + (w - 1) / 2, cj: rec.j + (d - 1) / 2, x: c.x, z: c.z, built: false, own: true };
+  }
+
+  function districtTitle(d, focus) {
+    if (visited.has(d)) return false;
+    visited.add(d);
+    setCaption(DISTRICTS[d].roads);
+    S.focus = focus;
+    return true;
+  }
+
+  /** Taxes, as a player watching the budget would: up a point while profit is thin (at most 12%), back down
+   * toward the default 9% once it is comfortable. Once a game day. */
+  function manageTaxes() {
+    const sim = simApi();
+    if (!sim?.getBudget || !sim.setTaxRate) return false;
+    const day = Math.floor(S.gameTime / (ctx.clock.dayLengthSec || 600));
+    if (day === S.taxDay) return false;
+    S.taxDay = day;
+    const b = sim.getBudget(), net = b.perDay?.net ?? 0, rate = b.taxRate?.r ?? 0.09;
+    const pop = sim.getStats?.()?.population ?? 0;
+    let next = rate;
+    const income = b.perDay?.income?.total ?? 0;
+    // The game's city services cost grows with population, so a big city has to raise its rates (towards ~11%):
+    // keep about a tenth of income as profit to pay for new streets.
+    if (pop > 5000 && net < income * 0.08) next = Math.min(0.12, rate + 0.01);
+    else if (net > income * 0.25 && rate > 0.09) next = Math.max(0.09, rate - 0.01);
+    next = Math.round(next * 100) / 100;
+    if (next === Math.round(rate * 100) / 100) return false;
+    for (const z of ['r', 'c', 'i']) sim.setTaxRate(z, next);
+    note(`taxes ${Math.round(next * 100)}%`);
+    setStatus(`${next > rate ? 'Raised' : 'Lowered'} taxes to ${Math.round(next * 100)}% to ${next > rate ? 'balance the budget' : 'bring more people in'}`);
+    return true;
+  }
+
+  /** Make one move. Returns the game seconds to wait before the next. */
+  function decide() {
+    const sim = simApi();
+    const pop = sim?.getStats?.()?.population ?? 0;
+    if (manageTaxes()) return PACE.service;
+    // 1. Services the grown city needs: save up for them before buying more streets.
+    const need = neededService();
+    if (need) {
+      const { svc, def } = need;
+      if (!fits(svc.rec)) { svc.built = true; svcCheckAt = -1e9; return PACE.idle; } // built over while saving up: pick again
+      if (!pay(svc.cost)) { setStatus(`Saving up for ${def.label}: ${usd(money())} of ${usd(svc.cost)}`); return PACE.idle; }
+      svc.built = true;
+      if (svc.own) plan.services.push(svc);
+      svcCheckAt = -1e9;
+      lastBuilt[svc.kind] = S.gameTime;
+      note(`${svc.kind} $${svc.cost}`);
+      if (svc.own) for (let j = svc.rec.j; j < svc.rec.j + (svc.rec.d || 1); j++) for (let i = svc.rec.i; i < svc.rec.i + (svc.rec.w || 1); i++) if (world.cellAt(i, j)?.zone) world.setZone(i, j, null, 0);
+      const id = world.addBuilding({ ...svc.rec });
+      if (id) { S.built++; mod('buildings')?.flash?.(id); }
+      setStatus(`Built ${def.label} for ${usd(svc.cost)}`);
+      S.focus = { x: svc.x, z: svc.z, r: 130 };
+      return PACE.service;
+    }
+    // 2. The bus loop, once downtown has the people for it (not worth waiting on).
+    if (!S.busDone && pop >= BUS_POP && money() >= BUS_COST * 2) {
+      S.busDone = true;
+      try { addBusLine?.(); } catch (e) { ctx.log('[demo] watch: bus line failed', e); }
+      setCaption(['The first bus line', 'Six stops loop around downtown, and the first buses start their rounds.']);
+      S.focus = { x: -50, z: 100, r: 180 };
+      return PACE.bus;
+    }
+    // 3. The next street, once the land opened so far has mostly filled.
+    const r = bestRoad();
+    if (!r) { finish(); return 0; }
+    const opensLand = r.near.some((c) => !served.has(c));
+    if (roadsLeft < plan.roads.length && S.emptyLots > GATE_LOTS && S.waitedGate < GATE_MAX) {
+      S.waitedGate += PACE.idle;
+      setStatus(`Waiting for the new blocks to fill: ${fmt(S.emptyLots)} empty lots`);
+      return PACE.idle;
+    }
+    // No new streets while the city is losing money (unless the treasury is deep): each one adds upkeep.
+    const net = sim?.getBudget?.()?.perDay?.net ?? 0;
+    if (pop > 5000 && net < -2000 && money() < 100000) { setStatus(`Holding off on new streets until the budget is back in the black (${usd(Math.round(net))} a day)`); return PACE.idle; }
+    if (districtTitle(r.district, { x: r.mx, z: r.mz, r: 220 })) return PACE.title;
+    if (money() < r.cost + STREET_RESERVE || !pay(r.cost)) { setStatus(`Saving up for the next ${opensLand ? 'street' : 'road'}: ${usd(money())} of ${usd(r.cost + STREET_RESERVE)}`); return PACE.idle; }
+    note(`${r.kind} $${r.cost} d${r.district} opens ${r.near.filter((c) => !served.has(c)).length}`);
+    S.waitedGate = 0;
+    r.built = true; roadsLeft--;
+    builtNodes.add(r.ka); builtNodes.add(r.kb);
+    addRoad(r);
+    for (const c of r.near) served.add(c);
+    for (const t of r.blocks) openBlock(t);
+    setStatus(`Built a ${r.kind === 'highway' ? 'stretch of highway' : r.kind === 'path' ? 'lane' : r.kind} for ${usd(r.cost)}`);
+    S.focus = { x: r.mx, z: r.mz, r: 150 };
+    return PACE.road;
   }
 
   function finish() {
     if (S.finished) return;
     S.finished = true;
-    S.idx = plan.steps.length;
+    setStatus('');
     refresh();
-    setCaption([`${city} is built`, 'Every street and block of the demo city, laid down from empty land.']);
+    const pop = simApi()?.getStats?.()?.population ?? 0;
+    const days = 1 + Math.floor(S.gameTime / (ctx.clock.dayLengthSec || 600));
+    setCaption([`${city} is laid out`, `Every street of the plan is paid for and zoned, after ${fmt(days)} game days.`]);
     S.focus = { x: 0, z: -120, r: 760 };
     const card = el('div', 'dw-card');
-    const pop = mod('simulation')?.getStats?.()?.population ?? 0;
-    card.innerHTML = `<h2>${escapeHtml(city)} is built</h2><p>${fmt(ctx.world.buildings.size)} buildings and ${fmt(S.roads)} roads, and ${fmt(pop)} people have moved in so far.</p><p>The city keeps growing on its own from here.</p>`;
+    card.innerHTML = `<h2>${escapeHtml(city)} is laid out</h2><p>${fmt(days)} game days, ${usd(S.spent)} spent on streets and services, ${fmt(ctx.world.buildings.size)} buildings and ${fmt(pop)} people.</p><p>The empty lots keep filling as long as people want to move in.</p>`;
     const btns = el('div', 'dw-btns');
     btns.append(
       btn('Play this city', () => stop(), 'Close this and play'),
@@ -360,7 +643,6 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     btns.firstChild.classList.add('primary');
     card.append(btns);
     root.append(card);
-    skipBtn.disabled = true; skipBtn.style.opacity = '0.45';
   }
 
   /** End the watch: overlay gone, HUD and clock back, the city stays as it is and is the player's. */
@@ -409,8 +691,9 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
   let refreshAcc = 0;
   return {
     get plan() { return plan; },
-    get state() { return { idx: S.idx, steps: plan.steps.length, built: S.built, roads: S.roads, speed: S.speed, paused: S.paused, director: S.director, done: S.done, finished: S.finished }; },
-    skipToEnd, stop, setSpeed, setPaused, setDirector,
+    get state() { return { roadsLeft: roadsLeftNow(), totalRoads: plan.totalRoads, built: S.built, roads: S.roads, spent: S.spent, gameTime: S.gameTime, emptyLots: S.emptyLots, status: S.status, speed: S.speed, paused: S.paused, director: S.director, done: S.done, finished: S.finished }; },
+    get moves() { return moves.slice(); },
+    stop, setSpeed, setPaused, setDirector,
     update(dt) {
       if (S.done) return;
       if (!S.hudHidden) {
@@ -420,18 +703,14 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
         S.prevHud = ui?.isHudVisible?.() ?? true;
         ui?.setHudVisible?.(false);
       }
+      const gdt = S.paused ? 0 : dt * S.speed; // game seconds this frame (the speed buttons set clock.timeScale)
+      S.gameTime += gdt;
+      S.lotsAcc += dt;
+      if (S.lotsAcc >= 0.5) { S.lotsAcc = 0; S.emptyLots = countEmptyLots(); }
       if (!S.paused && !S.finished) {
-        S.wait -= dt * S.speed;
+        S.wait -= gdt;
         if (S.wait <= 0) {
-          // Hold the next block until the last one is drawn (see the header), but never longer than maxWait.
-          const busy = plan.steps[S.idx]?.kind === 'tile' && mod('buildings')?.busy?.();
-          if (busy && S.waitedBusy < PACE.maxWait) S.waitedBusy += dt;
-          else if (S.idx < plan.steps.length) {
-            S.waitedBusy = 0;
-            const step = plan.steps[S.idx++];
-            S.focus = step.focus || S.focus;
-            S.wait = runStep(step);
-          } else finish();
+          S.wait = decide();
         }
       }
       if (S.director) driveCamera(dt);

@@ -167,8 +167,8 @@ export default {
     if (ctx.params?.get?.('watch') === '1' && !ctx.showcase) {
       const { stats, snap } = seedForWatch(ctx, rng);
       S = { ctx, stats, watch: createWatch(ctx, snap, { addBusLine: () => addBusLine(ctx) }) };
-      ctx.log(`[demo] watch mode: city of ${snap.buildings.length} buildings and ${snap.roads.length} roads captured in `
-        + `${(performance.now() - t0).toFixed(1)} ms, ${S.watch.plan.steps.length} steps to build it`);
+      ctx.log(`[demo] watch mode: plan captured in `
+        + `${(performance.now() - t0).toFixed(1)} ms, plan of ${S.watch.plan.totalRoads} streets, ${S.watch.plan.blocks.size} blocks and ${S.watch.plan.services.length} services`);
       return;
     }
     const { stats, busStops, busLine, levelUps, detailSettled } = seed(ctx, rng);
@@ -217,7 +217,7 @@ export default {
 
   api: {
     stats() { return S ? S.stats : null; },
-    /** Watch mode (?watch=1) only, else null: { state, skipToEnd(), stop(), setSpeed(n), setPaused(b), setDirector(b) }. */
+    /** Watch mode (?watch=1) only, else null: { state, plan, stop(), setSpeed(n), setPaused(b), setDirector(b), update(dt) }. */
     watch() { return S?.watch || null; },
     /** LOOP cycle 5: the sited set-pieces with the live registry entry and the chosen hero camera:
      * [{ type, id, x, z, rot, w, d, block, corner, placed, house, camera: 'hero'|'heroAlt', cam: {pos,target,fov},
