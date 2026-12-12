@@ -4,6 +4,8 @@
 //   node tools/check-courier-sim.mjs        exit code 1 if any check fails
 import { CollisionWorld, createPlayer, stepPlayer, aimGrapple, solidBoxes, FIXED_DT, TUNING, cameraRig, placeCamera } from '../src/courier/sim.js';
 import { findRoofs, pickTarget, Shift, SHIFT } from '../src/courier/deliveries.js';
+import * as THREE from 'three';
+import { BuildingBatcher } from '../src/buildings/batching.js';
 
 let pass = 0, fail = 0;
 function check(name, ok, detail = '') {
@@ -291,6 +293,53 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
     const r = sweep(w, { x: 0, y: 0, z: 0 });
     check('camera stays out of an overhang the courier stands under', r.bad === 0, `${r.bad}/${r.n} too close`);
   }
+}
+
+// --- buildings drawn whole --------------------------------------------------------------------------------
+{
+  // A building's walls and its dark interior liner are merged into different colour buckets. While a chunk
+  // re-merges over many frames, a building must never be drawn with its liner but not its walls: at street level
+  // that shows as a big dark box in the air.
+  const box = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z).toNonIndexed();
+  const ctx = { materials: { plastic: () => new THREE.MeshBasicMaterial() }, error: () => {} };
+  const batcher = new BuildingBatcher(ctx, new THREE.Group(), {}, null);
+  const build = (id, i, wallMat, gen) => {
+    const parts = [];
+    // filler buckets so the re-merge takes several steps
+    for (let k = 0; k < 6; k++) parts.push({ mat: `trim${k}`, geom: box(1, 1, 1, i, k, 0) });
+    parts.push({ mat: 'liner', geom: box(9, 29, 9, i, 15, 0), liner: true });
+    parts.push({ mat: wallMat, geom: box(10, 30, 10, i, 15, 0) });
+    batcher.set(id, i, 0, { parts, studs: [], height: 30, kind: 'tower', cx: i, cz: 0, baseY: 0 });
+  };
+  for (let n = 0; n < 4; n++) build(n, n * 12, 'red', 0);
+  batcher.flush();
+  // drawn generation of each building in a bucket mesh (null when that bucket does not draw it)
+  const drawnGen = (mat, id) => {
+    for (const chunk of batcher.chunks.values()) {
+      const runs = chunk.meshes.get(mat)?.userData.byId?.get(id);
+      if (runs) return runs[0].gen;
+    }
+    return null;
+  };
+  let bad = 0, steps = 0;
+  const watch = () => {
+    for (let id = 0; id < 5; id++) {
+      const lg = drawnGen('liner', id);
+      if (lg == null) continue;
+      if (drawnGen('red', id) !== lg && drawnGen('blue', id) !== lg) bad++;
+    }
+  };
+  build(1, 12, 'blue');          // a level-up into a new wall colour
+  build(4, 48, 'blue');          // a new building
+  // a clock that moves 1 ms per read, so each flushIncremental(1.5) call does one slice of work and yields
+  const realNow = performance.now.bind(performance);
+  let fake = 0;
+  performance.now = () => ++fake;
+  try { while (batcher.dirtyChunks.size && steps < 500) { batcher.flushIncremental(1.5); steps++; watch(); } }
+  finally { performance.now = realNow; }
+  const done = drawnGen('blue', 1) != null && drawnGen('blue', 4) != null && drawnGen('red', 1) == null;
+  check('a re-merging building never shows its dark inside without its walls', bad === 0 && done && steps > 3,
+    `${bad} bad frames over ${steps} steps${done ? '' : ', not finished'}`);
 }
 
 console.log(`\ncheck-courier-sim: ${pass}/${pass + fail} passed`);

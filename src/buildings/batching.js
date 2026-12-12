@@ -111,7 +111,7 @@ export class BuildingBatcher {
   /** Instantly stop drawing some parts of a building (`which` = part indices, or 'all') without a re-merge.
    *
    * remove() only marks the chunk dirty; the time-sliced re-merge then takes 16-60 frames in the full game, during
-   * which the building is still drawn and disappears one colour at a time. hide() instead squashes the parts'
+   * which the building is still drawn, and all of it goes in one frame at the end. hide() instead squashes the parts'
    * triangles to a point: in the part's own geometry (so any later or in-flight re-merge copies the squashed
    * version, and _stepChunkRebuild re-squashes whatever it merged earlier) and in the drawn bucket mesh, through
    * the vertex ranges recorded when that mesh was merged. It never marks the chunk dirty. A squashed vertex stays
@@ -191,14 +191,14 @@ export class BuildingBatcher {
   // work.
   _markChunkDirty(key) {
     this.dirtyChunks.add(key);
-    if (this._rebuild && this._rebuild.key === key) this._rebuild = null;
+    if (this._rebuild && this._rebuild.key === key) this._dropRebuild();
   }
 
   /** Synchronous, unbounded rebuild of every currently-dirty chunk. Used where callers need the result
    * immediately (showcases, the explicit rebuild(id) API) - not from the full game's per-frame update loop,
    * which uses flushIncremental() instead to avoid a multi-hundred-millisecond main-thread stall. */
   flush() {
-    this._rebuild = null; // discard any partial incremental work; we're about to redo it all synchronously anyway
+    this._dropRebuild(); // discard any partial incremental work; we're about to redo it all synchronously anyway
     this._promoteLazy();
     if (!this.dirtyChunks.size) return;
     for (const key of this.dirtyChunks) this._rebuildChunkFully(key);
@@ -268,7 +268,7 @@ export class BuildingBatcher {
       this.group.add(chunk.group);
       this.chunks.set(key, chunk);
     }
-    return { key, chunk, entries: [...buckets], idx: 0, seen: new Set() };
+    return { key, chunk, entries: [...buckets], idx: 0, seen: new Set(), ready: [] };
   }
 
   /** Processes a bucket's mergeGeometries() in small slices (the actual expensive work) until `state` is fully
@@ -311,46 +311,66 @@ export class BuildingBatcher {
         // must never take the whole app down - skip this bucket for this rebuild rather than crash.
         this.ctx.error?.(`[buildings] mergeGeometries failed for mat="${cur.matKey}" (${cur.geoms.length} pieces) - skipped this rebuild`);
       } else {
-        // Vertex ranges of the mesh about to be drawn, by building id. Parts hidden since their slice was merged
-        // (or before this rebuild began) are squashed again here, so hidden state survives every re-merge.
-        const byId = new Map();
-        if (merged.attributes.position.count !== cur.verts) {
-          // ranges would be wrong: draw the bucket without them, so hide() waits for a re-merge instead of
-          // squashing somebody else's triangles
-          this.ctx.error?.(`[buildings] merged vertex count ${merged.attributes.position.count} != ${cur.verts} for mat="${cur.matKey}"`);
-        } else {
-          const pos = merged.attributes.position;
-          for (const run of cur.runs) {
-            const id = run.rec.id;
-            const list = byId.get(id);
-            if (list) list.push(run); else byId.set(id, [run]);
-            const hidden = run.rec.hidden;
-            if (!hidden.size) continue;
-            const it = run.items;
-            for (let q = 0; q < it.length; q += 3) if (hidden.has(it[q])) collapseRange(pos, it[q + 1], it[q + 2], false);
-          }
-        }
-        let mesh = chunk.meshes.get(cur.matKey);
-        if (!mesh) {
-          mesh = new THREE.Mesh(merged, this.resolveMaterial(cur.matKey));
-          mesh.name = `buildings-${key}-${cur.matKey}`;
-          mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = true;
-          chunk.group.add(mesh);
-          chunk.meshes.set(cur.matKey, mesh);
-        } else {
-          mesh.geometry.dispose();
-          mesh.geometry = merged;
-        }
-        mesh.userData.byId = byId;
+        // Held back, not drawn yet: every bucket of the chunk is swapped in together once the last one has merged
+        // (_commitChunk). Swapping each bucket as it finished drew a changed building one colour at a time over
+        // 16-60 frames, and in the frames where its dark interior liner was in but its walls were not, a dark box
+        // stood where the building was (very visible at street level in courier mode).
+        state.ready.push({ matKey: cur.matKey, merged, runs: cur.runs, verts: cur.verts });
       }
       state.idx++;
       state.cur = null;
       if (performance.now() >= deadline) return false; // yield; resume at the next bucket next call
     }
+    this._commitChunk(state);
+    return true;
+  }
+
+  /** Draw a finished rebuild: swap every merged bucket in at once and drop buckets the chunk no longer uses. */
+  _commitChunk(state) {
+    const { key, chunk, seen } = state;
+    for (const { matKey, merged, runs, verts } of state.ready) {
+      // Vertex ranges of the mesh about to be drawn, by building id. Parts hidden since their slice was merged
+      // (or before this rebuild began) are squashed again here, so hidden state survives every re-merge.
+      const byId = new Map();
+      if (merged.attributes.position.count !== verts) {
+        // ranges would be wrong: draw the bucket without them, so hide() waits for a re-merge instead of
+        // squashing somebody else's triangles
+        this.ctx.error?.(`[buildings] merged vertex count ${merged.attributes.position.count} != ${verts} for mat="${matKey}"`);
+      } else {
+        const pos = merged.attributes.position;
+        for (const run of runs) {
+          const id = run.rec.id;
+          const list = byId.get(id);
+          if (list) list.push(run); else byId.set(id, [run]);
+          const hidden = run.rec.hidden;
+          if (!hidden.size) continue;
+          const it = run.items;
+          for (let q = 0; q < it.length; q += 3) if (hidden.has(it[q])) collapseRange(pos, it[q + 1], it[q + 2], false);
+        }
+      }
+      let mesh = chunk.meshes.get(matKey);
+      if (!mesh) {
+        mesh = new THREE.Mesh(merged, this.resolveMaterial(matKey));
+        mesh.name = `buildings-${key}-${matKey}`;
+        mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = true;
+        chunk.group.add(mesh);
+        chunk.meshes.set(matKey, mesh);
+      } else {
+        mesh.geometry.dispose();
+        mesh.geometry = merged;
+      }
+      mesh.userData.byId = byId;
+    }
+    state.ready = [];
     for (const [matKey, mesh] of [...chunk.meshes]) {
       if (!seen.has(matKey)) { chunk.group.remove(mesh); mesh.geometry.dispose(); chunk.meshes.delete(matKey); }
     }
-    return true;
+  }
+
+  /** Throw away an unfinished rebuild's merged buckets (they were never drawn). */
+  _dropRebuild() {
+    if (this._rebuild) for (const r of this._rebuild.ready) r.merged.dispose();
+    this._rebuild = null;
   }
 
   /** Full unbounded rebuild of one chunk (begin + step-to-completion with an infinite deadline). */
@@ -385,6 +405,6 @@ export class BuildingBatcher {
     this.dirtyChunks.clear();
     this.lazyChunks.clear();
     this.studField?.clear();
-    this._rebuild = null;
+    this._dropRebuild();
   }
 }
