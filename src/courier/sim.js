@@ -252,10 +252,54 @@ function castGrapple(world, sx, sy, sz, dx, dy, dz, cx, cy, cz) {
   if (!hit) return null;
   const dist = Math.hypot(hit.x - cx, hit.y - cy, hit.z - cz);
   if (dist > T.grappleRange || dist < T.grappleMinDist) return null;
-  if (hit.ny === 0 && hit.box.maxY - hit.y <= T.ledgeAssist) {
-    return { ...hit, y: hit.box.maxY + T.ledgeLip, ny: 1, nx: 0, nz: 0, x: hit.x - hit.nx * 0.05, z: hit.z - hit.nz * 0.05, ledge: true };
+  if (hit.ny <= 0) {
+    const ledge = ledgeAbove(world, hit);
+    if (ledge) return ledge;
   }
   return hit;
+}
+
+/**
+ * Ledge assist: a hook on a wall, or under an overhang, within ledgeAssist of the top of what it hit becomes a hook
+ * over that top, so the line zips you onto it. The top is found by climbing the stack of boxes on that face (a
+ * water tower's bowl, drum and lid, a tower's setbacks), so a hook on a lower box still reaches the real roof.
+ */
+const stackScratch = [];
+function ledgeAbove(world, hit) {
+  const T = TUNING, b = hit.box;
+  let x = hit.x, z = hit.z, nx = hit.nx, nz = hit.nz;
+  if (hit.ny < 0) {
+    // under an overhang near its rim (not the middle of a bridge, which you swing from): go out to the nearest side
+    const opts = [[x - b.minX, -1, 0], [b.maxX - x, 1, 0], [z - b.minZ, 0, -1], [b.maxZ - z, 0, 1]];
+    let best = opts[0];
+    for (const o of opts) if (o[0] < best[0]) best = o;
+    if (best[0] > 2.5) return null;
+    nx = best[1]; nz = best[2];
+    if (nx) x = nx < 0 ? b.minX : b.maxX; else z = nz < 0 ? b.minZ : b.maxZ;
+  }
+  const limit = hit.y + T.ledgeAssist;
+  // deepest column first: it finds the roof behind a parapet, or the lid set back on a water tower's drum
+  let best = null;
+  for (const inset of [1.6, 0.9, 0.15]) {
+    const cx = x - nx * inset, cz = z - nz * inset;
+    if (cx < b.minX - 0.01 || cx > b.maxX + 0.01 || cz < b.minZ - 0.01 || cz > b.maxZ + 0.01) continue;
+    let top = b.maxY, roof = b;
+    for (let k = 0; k < 12; k++) {
+      const above = world.query(cx - 0.01, top + 0.01, cz - 0.01, cx + 0.01, top + 0.03, cz + 0.01, stackScratch);
+      if (!above.length) break;
+      for (const a of above) if (a.maxY > top) { top = a.maxY; roof = a; }
+      if (top > limit) break;
+    }
+    if (top > limit) continue;
+    best = { top, roof };
+    break;
+  }
+  if (!best) return null;
+  // under a plain slab (a bridge deck) you swing; only under a ledge with more built on top (a water tower's bowl) does the line take you up
+  if (hit.ny < 0 && best.top - b.maxY < 1) return null;
+  // the hook hangs just outside the face, so the line lifts you clear of anything that overhangs below the top
+  const out = T.radius + 0.15;
+  return { ...hit, box: best.roof, y: best.top + T.ledgeLip, ny: 1, nx: 0, nz: 0, x: x + nx * out, z: z + nz * out, ledge: true };
 }
 
 const scratch = [];

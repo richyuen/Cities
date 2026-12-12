@@ -160,6 +160,30 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
   check('a hook near the top of a tower zips you onto its roof', p.grounded && near(p.y, 40, 0.01) && p.x > 20, `x=${p.x.toFixed(1)} y=${p.y.toFixed(1)}`);
 }
 {
+  // a water tower: thin legs (not solid) under a bowl, a drum and a narrower lid; the drop is on the lid
+  const tower = () => {
+    const w = flat();
+    w.add({ minX: -5, minY: 10, minZ: -5, maxX: 5, maxY: 11.4, maxZ: 5 }, 1);      // bowl
+    w.add({ minX: -5, minY: 11.4, minZ: -5, maxX: 5, maxY: 15.3, maxZ: 5 }, 1);    // drum
+    w.add({ minX: -4.6, minY: 15.3, minZ: -4.6, maxX: 4.6, maxY: 16.5, maxZ: 4.6 }, 1); // lid
+    return w;
+  };
+  {
+    // from the ground beside it, a hook on the bowl's side zips you all the way onto the lid
+    const w = tower(), p = createPlayer(-9, 0, 0);
+    const aimOrigin = { x: -13, y: 3, z: 0 }, aimDir = aimAt(aimOrigin, { x: -5, y: 10.6, z: 0 });
+    run(p, w, 5, (t) => input({ aimOrigin, aimDir, grappleHeld: true, grapplePressed: t === 0 }));
+    check('a hook low on a water tower zips you onto its top', p.grounded && near(p.y, 16.5, 0.01), `x=${p.x.toFixed(1)} y=${p.y.toFixed(1)}`);
+  }
+  {
+    // standing under it between the legs, a hook on its underside still takes you round the rim and onto the top
+    const w = tower(), p = createPlayer(-2.5, 0, 0);
+    const aimOrigin = { x: -2.5, y: 1.5, z: 3 }, aimDir = aimAt(aimOrigin, { x: -3.5, y: 10, z: 0 });
+    run(p, w, 6, (t) => input({ aimOrigin, aimDir, grappleHeld: true, grapplePressed: t === 0 }));
+    check('a hook under a water tower takes you onto its top', p.grounded && near(p.y, 16.5, 0.01), `x=${p.x.toFixed(1)} y=${p.y.toFixed(1)}`);
+  }
+}
+{
   // aim assist: a crosshair just past a tower's corner still hooks it
   const w = flat(); block(w, 20, -10, 40, 10, 40, 1);
   const p = createPlayer(0, 0, 0);

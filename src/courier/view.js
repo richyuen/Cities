@@ -133,11 +133,13 @@ export function createBeacon(ctx, radius) {
   const group = new THREE.Group();
   group.name = 'courier:beacon';
   group.visible = false;
+  // The fade must never take pow() of a negative number: at the column's top end the interpolated uv can land a hair
+  // above 1, pow() then gives NaN on many GPUs, and the bloom pass smears that one bad pixel into a big dark box.
   const beamMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     uniforms: { uColor: { value: new THREE.Color(0xf7c948) }, uTime: { value: 0 } },
     vertexShader: 'varying float vY; void main(){ vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: 'uniform vec3 uColor; uniform float uTime; varying float vY; void main(){ float a = pow(1.0 - vY, 1.6) * (0.55 + 0.1 * sin(uTime * 3.0 - vY * 30.0)); gl_FragColor = vec4(uColor * a, a); }',
+    fragmentShader: 'uniform vec3 uColor; uniform float uTime; varying float vY; void main(){ float t = clamp(1.0 - vY, 0.0, 1.0); float a = t * sqrt(t) * (0.55 + 0.1 * sin(uTime * 3.0 - vY * 30.0)); gl_FragColor = vec4(uColor * a, a); }',
   });
   beamMat.name = 'courier:beam';
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 140, 20, 1, true).translate(0, 70, 0), beamMat);
@@ -190,6 +192,7 @@ export function createGrappleFx(ctx) {
       if (!to) { rope.visible = false; hook.visible = false; return; }
       _v.subVectors(to, from);
       const len = _v.length();
+      if (!(len > 1e-4)) { rope.visible = false; hook.visible = false; return; } // a zero-length rope would get a NaN turn
       rope.visible = hook.visible = true;
       rope.position.copy(from);
       rope.scale.set(1, len, 1);
