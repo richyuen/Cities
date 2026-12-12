@@ -92,6 +92,10 @@ export function poseCourier(fig, p, pos, dt, events = p.events) {
   let legA = 0, armA = 0, lean = 0, tilt = 0, armUp = 0;
   if (p.mantle) {
     legA = 0.9; armA = -2.4; lean = 0.35; armUp = 1;
+  } else if (p.wallClimb) {
+    // running up the wall: quick alternating strides, arms reaching up, body upright against the wall
+    fig.phase += dt * 16;
+    legA = Math.sin(fig.phase) * 1.1; armA = -2.2 + Math.sin(fig.phase) * 0.6; lean = -0.15;
   } else if (p.wallRun) {
     fig.phase += dt * 14;
     legA = Math.sin(fig.phase) * 0.9; armA = -legA * 0.8; lean = 0.25;
@@ -115,9 +119,9 @@ export function poseCourier(fig, p, pos, dt, events = p.events) {
   const k = 1 - Math.exp(-dt * 16);
   fig.lean += (lean - fig.lean) * k;
   fig.tilt += (tilt - fig.tilt) * k;
-  fig.legs[0].rotation.x = legA; fig.legs[1].rotation.x = p.grounded || p.wallRun ? -legA : legA * 0.4;
+  fig.legs[0].rotation.x = legA; fig.legs[1].rotation.x = p.grounded || p.wallRun || p.wallClimb ? -legA : legA * 0.4;
   fig.arms[0].rotation.x = armUp ? -2.9 : armA;
-  fig.arms[1].rotation.x = armUp && p.mantle ? -2.6 : -armA;
+  fig.arms[1].rotation.x = armUp && p.mantle ? -2.6 : p.wallClimb ? -2.2 - Math.sin(fig.phase) * 0.6 : -armA;
   fig.body.rotation.x = fig.lean;
   fig.root.rotation.z = fig.tilt;
   const s = fig.squash;

@@ -61,8 +61,31 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
 }
 {
   const w = flat(); block(w, -10, -10, 10, 10, 20); block(w, 2, -10, 10, 10, 30, 1);
-  const p = createPlayer(-3, 20, 0); run(p, w, 1.5, input({ moveX: 1 }));
-  check('no mantle up a tall wall', near(p.y, 20, 1e-3) && p.x <= 2 - TUNING.radius + 1e-6, `x=${p.x.toFixed(3)}`);
+  const p = createPlayer(-3, 20, 0); const ev = []; let top = 0;
+  run(p, w, 2.5, input({ moveX: 1 }), () => { ev.push(...p.events); if (p.grounded) top = Math.max(top, p.y); });
+  check('runs straight up a tall wall and over onto its roof', ev.includes('wallclimb') && near(top, 30, 0.01),
+    `top=${top.toFixed(2)} events=${[...new Set(ev)].join(',')}`);
+}
+{
+  // a wall with a slab sticking out above: the climb stops under the overhang instead of sticking there
+  const w = flat(); block(w, 2, -10, 10, 10, 30, 1); block(w, 0, -10, 10, 10, 9, 2, 8);
+  const p = createPlayer(-3, 0, 0); let stuck = 0;
+  run(p, w, 3, input({ moveX: 1 }), () => { if (p.wallClimb && p.y > 6.3) stuck++; });
+  check('a wall climb stops under an overhang', stuck < 30 && !p.wallClimb, `y=${p.y.toFixed(2)}`);
+}
+{
+  // forgiving grabs: in the air, steering toward a wall 0.7 m away pulls you onto it and you climb
+  const w = flat(); block(w, 2, -10, 10, 10, 30, 1);
+  const p = createPlayer(2 - TUNING.radius - 0.7, 3, 0); p.vy = 2; const ev = [];
+  run(p, w, 0.4, input({ moveX: 1 }), () => ev.push(...p.events));
+  check('steering at a nearby wall in the air grabs it', ev.includes('wallclimb') && p.y > 4, `y=${p.y.toFixed(2)}`);
+}
+{
+  // a slow, glancing touch is enough for a wall run
+  const w = flat(); block(w, -40, 2, 40, 10, 30, 1);
+  const p = createPlayer(0, 5, 2 - TUNING.radius - 0.05); p.vx = 3; p.vz = 1; p.vy = 1; const ev = [];
+  run(p, w, 0.3, input({ moveX: 0.9, moveZ: 0.3 }), () => ev.push(...p.events));
+  check('a slow glancing touch starts a wall run', ev.includes('wallrun'), ev.join(','));
 }
 {
   const w = flat(); block(w, -40, -10, 0, 10, 20, 0); block(w, -40, 10, 60, 14, 40, 1); block(w, 15, -10, 60, 10, 20, 2);
@@ -81,13 +104,6 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
   check('wall jump goes sideways with a small hop', jumped && out > 7 && apex - jy < 0.6 && p.vx > 8, `out=${out.toFixed(1)} hop=${(apex - jy).toFixed(2)}`);
 }
 {
-  const w = flat(); block(w, -40, -14, 60, -2, 60, 0); block(w, -40, 2, 60, 14, 60, 1);
-  const p = createPlayer(-20, 30, 1); p.vx = 10; p.vz = 4; const y0 = p.y; let maxY = y0, toward = 1, wj = 0;
-  run(p, w, 3, () => { const j = p.wallContactAge < 0.05; if (j) toward = Math.sign(p.wallNz) || toward; return input({ moveX: 0.8, moveZ: 0.6 * toward, jumpPressed: j }); },
-    () => { maxY = Math.max(maxY, p.y); if (p.events.includes('walljump')) wj++; });
-  check("can't climb an alley by wall jumps", wj >= 3 && maxY - y0 < 0.6, `jumps=${wj} rise=${(maxY - y0).toFixed(2)}`);
-}
-{
   const w = flat(); block(w, -10, -10, 10, 10, 20, 0); const tower = block(w, 30, -5, 40, 5, 60, 1);
   const p = createPlayer(0, 20, 0); run(p, w, 0.1, input());
   const aimOrigin = { x: -4, y: 23, z: 0 }, aimDir = aimAt(aimOrigin, { x: 30, y: 45, z: 0 });
@@ -96,7 +112,57 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
   run(p, w, 2, (t) => input({ aimOrigin, aimDir, grappleHeld: true, grapplePressed: t === 0 }), () => {
     if (p.grapple) over = Math.max(over, Math.hypot(p.grapple.x - p.x, p.grapple.y - (p.y + TUNING.ropeAttach), p.grapple.z - p.z) - p.grapple.len);
   });
-  check('grapple hooks where aimed and holds the line', hit?.box === tower && p.grapple && over < 0.05 && p.x > 15 && p.y > 22, `x=${p.x.toFixed(1)} over=${over.toFixed(3)}`);
+  check('grapple hooks where aimed, holds the line, and a swing into the wall sticks you to it',
+    hit?.box === tower && over < 0.05 && p.wallClimb && !p.grapple && near(p.x, 30 - TUNING.radius, 0.01) && p.y > 20.5,
+    `x=${p.x.toFixed(2)} y=${p.y.toFixed(1)} over=${over.toFixed(3)} clinging=${p.wallClimb}`);
+  // from there: push into the wall to climb up it and onto the roof; steering away drops you off
+  const q = { ...p, events: [] }; let top = 0;
+  run(q, w, 6, input({ moveX: 1 }), () => { if (q.grounded) top = Math.max(top, q.y); });
+  check('from clinging, pushing into the wall climbs onto the roof', near(top, 60, 0.01), `top=${top.toFixed(2)}`);
+  run(p, w, 0.3, input({ moveX: -1 }));
+  check('steering away from the wall drops you off it', !p.wallClimb && p.vy < 0, `vy=${p.vy.toFixed(1)}`);
+}
+{
+  // swinging: hooked under a high bridge, gravity swings you through and up the far side; steering pumps it higher
+  const mk = () => { const w = flat(); w.add({ minX: -1, minY: 60, minZ: -50, maxX: 1, maxY: 61, maxZ: 50 }, 1); return w; };
+  const swing = (pump) => {
+    const w = mk(), p = createPlayer(-20, 50, 0);
+    const aimOrigin = { x: -20, y: 51, z: 0 }, aimDir = aimAt(aimOrigin, { x: 0, y: 60, z: 0 });
+    let far = -1e9, farX = -1e9;
+    run(p, w, 3.4, (t) => input({ aimOrigin, aimDir, grappleHeld: true, grapplePressed: t === 0, moveX: pump ? 1 : 0 }),
+      () => { if (p.x > 2) far = Math.max(far, p.y); farX = Math.max(farX, p.x); });
+    return { far, farX, w, p };
+  };
+  const a = swing(false), b = swing(true);
+  check('a line under a bridge swings you through and up the far side', a.farX > 15 && a.far > 47, `far side x=${a.farX.toFixed(1)} top=${a.far.toFixed(1)}`);
+  check('steering pumps a swing higher', b.far > a.far + 1, `${a.far.toFixed(1)} -> ${b.far.toFixed(1)}`);
+}
+{
+  // let go on the up-swing and you fly on: the release keeps your speed and adds a kick
+  const w = flat(); w.add({ minX: -1, minY: 60, minZ: -50, maxX: 1, maxY: 61, maxZ: 50 }, 1);
+  const p = createPlayer(-20, 50, 0);
+  const aimOrigin = { x: -20, y: 51, z: 0 }, aimDir = aimAt(aimOrigin, { x: 0, y: 60, z: 0 });
+  let released = false, peak = -1e9, vx = 0;
+  run(p, w, 4, (t) => {
+    if (!released && p.x > 12 && p.vy > 0) { released = true; vx = p.vx; }
+    return input({ aimOrigin, aimDir, grappleHeld: !released, grapplePressed: t === 0, moveX: 1 });
+  }, () => { if (released) peak = Math.max(peak, p.y); });
+  check('letting go on the up-swing flings you up and on', released && vx > 12 && peak > 51 && p.x > 30, `vx=${vx.toFixed(1)} peak=${peak.toFixed(1)} x=${p.x.toFixed(1)}`);
+}
+{
+  // easier rooftops: from the street, a hook anywhere on the top 12 m of a 40 m tower zips you onto its roof
+  const w = flat(); block(w, 20, -10, 40, 10, 40, 1);
+  const p = createPlayer(0, 0, 0);
+  const aimOrigin = { x: -4, y: 3, z: 0 }, aimDir = aimAt(aimOrigin, { x: 20, y: 29, z: 0 });
+  run(p, w, 5, (t) => input({ aimOrigin, aimDir, grappleHeld: true, grapplePressed: t === 0 }));
+  check('a hook near the top of a tower zips you onto its roof', p.grounded && near(p.y, 40, 0.01) && p.x > 20, `x=${p.x.toFixed(1)} y=${p.y.toFixed(1)}`);
+}
+{
+  // aim assist: a crosshair just past a tower's corner still hooks it
+  const w = flat(); block(w, 20, -10, 40, 10, 40, 1);
+  const p = createPlayer(0, 0, 0);
+  const aimOrigin = { x: -4, y: 3, z: 0 }, aimDir = aimAt(aimOrigin, { x: 20, y: 20, z: 11.2 });
+  check('aim assist hooks a tower just beside the crosshair', !!aimGrapple(w, p, input({ aimOrigin, aimDir })));
 }
 {
   const w = flat(); block(w, -10, -10, 10, 10, 20, 0); block(w, 24, -10, 40, 10, 30, 1);

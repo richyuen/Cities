@@ -72,7 +72,8 @@ export class CourierHud {
     this.mark = el('div', 'cc-mark', '<span>0 m</span><i></i>');
     this.toastEl = el('div', 'cc-toast');
     this.keys = el('div', 'cc-keys', [
-      ['W A S D', 'Run'], ['Mouse', 'Look'], ['Space', 'Jump, wall jump'], ['Click / E', 'Hold to grapple'],
+      ['W A S D', 'Run (into a wall to run up it)'], ['Mouse', 'Look'], ['Space', 'Jump, jump off a wall'],
+      ['Click / E', 'Hold to swing (aim at a roof edge to zip up)'], ['Shift', 'Reel the line in'],
       ['R', 'Back to last roof'], ['Esc', 'Pause'],
     ].map(([k, v]) => `<div><kbd>${k}</kbd>${v}</div>`).join(''));
     this.card = el('div', 'cc-card');

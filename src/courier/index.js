@@ -257,6 +257,7 @@ function buildInput() {
   inp.moveX = sy * f - cy * r;
   inp.moveZ = cy * f + sy * r;
   inp.grappleHeld = S.grappleKey || S.grappleMouse;
+  inp.reel = S.keys.has('ShiftLeft') || S.keys.has('ShiftRight');   // reel the line in instead of swinging
   inp.aimOrigin.x = S.ctx.camera.position.x; inp.aimOrigin.y = S.ctx.camera.position.y; inp.aimOrigin.z = S.ctx.camera.position.z;
   inp.aimDir.x = _dir.x; inp.aimDir.y = _dir.y; inp.aimDir.z = _dir.z;
   return inp;
@@ -291,6 +292,8 @@ function stepSim(dt) {
     else if (ev === 'grapple') S.sfx.play('grapple');
     else if (ev === 'release') S.sfx.play('release');
     else if (ev === 'mantle') S.sfx.play('mantle');
+    else if (ev === 'wallclimb') S.sfx.play('walljump');
+    else if (ev === 'vault') S.sfx.play('mantle');
   }
   if (S.nextIn && (S.nextIn -= dt) <= 0) { S.nextIn = 0; nextTarget(ownerOf(p.groundId)); }
   if (S.endIn && (S.endIn -= dt) <= 0) { S.endIn = 0; showResults(); }
@@ -458,7 +461,7 @@ const api = {
   getState() {
     if (!S?.active) return null;
     const p = S.player, sh = S.shift;
-    return { x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, grounded: p.grounded, wallRun: p.wallRun, grapple: !!p.grapple,
+    return { x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz, grounded: p.grounded, wallRun: p.wallRun, wallClimb: p.wallClimb, grapple: !!p.grapple,
       paused: S.paused, boxes: S.world.count, drop: sh.index, total: sh.total, pay: sh.pay, timeLeft: sh.timeLeft,
       target: sh.target ? { x: sh.target.x, y: sh.target.y, z: sh.target.z, owner: sh.target.owner } : null };
   },
@@ -479,7 +482,7 @@ export default {
       world: null, byOwner: null, gens: null, dirty: new Set(), roofs: null, roofsDirty: true, targetDirty: false, sweepT: 0,
       rng: ctx.rng.fork('courier'), shift: new Shift(SHIFT.deliveries), nextIn: 0, endIn: 0,
       keys: new Set(), grappleKey: false, grappleMouse: false, lockLostAt: 0,
-      input: { moveX: 0, moveZ: 0, jumpPressed: false, grapplePressed: false, grappleHeld: false, aimOrigin: { x: 0, y: 0, z: 0 }, aimDir: { x: 0, y: 0, z: 1 } },
+      input: { moveX: 0, moveZ: 0, jumpPressed: false, grapplePressed: false, grappleHeld: false, reel: false, aimOrigin: { x: 0, y: 0, z: 0 }, aimDir: { x: 0, y: 0, z: 1 } },
       frameEvents: [], yaw: 0, pitch: 0.3, camDist: CAM_DIST, camDistWant: CAM_DIST, waterY: -1e9, time: 0, unsub: [],
     };
     S.group = new THREE.Group();

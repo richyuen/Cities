@@ -16,7 +16,7 @@ export const TUNING = {
   groundDecel: 60,
   overspeedDecay: 9,         // how fast speed above runSpeed bleeds off on the ground, m/s^2
   airAccel: 16,
-  swingAccel: 22,
+  swingAccel: 16,           // on a swinging line, steering along the swing pumps it (no cap below maxHorizontal)
   jumpSpeed: 9.2,
   coyoteTime: 0.12,
   jumpBufferTime: 0.14,
@@ -24,24 +24,29 @@ export const TUNING = {
   groundSnap: 0.7,           // walking down terrain steps up to this tall keeps you on the ground
   mantleHeight: 1.9,
   mantleTime: 0.24,
-  wallRunMinSpeed: 5,
+  wallRunMinSpeed: 2.5,      // permissive: brushing a wall at a jog is enough to run along it
   wallRunSpeed: 10.5,
   wallRunMaxTime: 1.6,       // wall runs are flat: you keep your height, then drop off when this runs out
   wallJumpOut: 9,            // wall jumps go sideways off the wall with only a small hop, so they can't climb
   wallJumpUp: 4.5,
   wallJumpGrace: 0.15,
-  grappleRange: 55,
+  wallRegrab: 0.4,           // after leaving a wall you can grab the same wall again this soon
+  wallClimbSpeed: 9,         // running straight up a wall (push into it); no time limit, you vault over the top
+  wallStick: 0.8,            // airborne and steering toward a wall this close: you're pulled onto it
+  grappleRange: 75,
   grappleMinDist: 2.5,
   grappleMinLen: 1.2,
-  ledgeAssist: 8,            // wall hits this close below a roof edge hook the edge instead
+  ledgeAssist: 12,           // wall hits this close below a roof edge hook the edge instead (and zip you onto the roof)
   ledgeLip: 0.5,             // the hook sits this far above the edge it catches
-  grappleReel: 12,
+  grappleReel: 12,           // a line hooked on a roof (or with Shift held) reels you in; on a wall it swings
   grapplePull: 28,
+  grappleYankReel: 34,       // a swing line started on the ground first reels in this fast, until its arc clears the ground
+  grappleYankMax: 1.0,
   grappleCooldown: 0.2,
-  releaseBoost: 2.5,         // upward kick when letting go of the line while not falling fast
-  grappleJumpUp: 6.5,        // jumping while on the line lets go and launches
+  releaseBoost: 4,           // upward kick when letting go of the line while not falling fast
+  grappleJumpUp: 8,        // jumping while on the line lets go and launches
   ropeAttach: 1.0,           // rope attach point above the feet
-  maxHorizontal: 34,
+  maxHorizontal: 40,
 };
 
 const EPS = 1e-4;
@@ -205,7 +210,7 @@ export function createPlayer(x, y, z) {
     x, y, z, vx: 0, vy: 0, vz: 0,
     grounded: false, groundId: null, coyote: 0, jumpBuffer: 0,
     wallNx: 0, wallNz: 0, wallBoxId: -2, wallContactAge: 99,
-    wallRun: false, wallRunTime: 0, wallRunBlocked: -2,
+    wallRun: false, wallRunTime: 0, wallRunBlocked: -2, wallBlockT: 0, wallClimb: false,
     grapple: null, grappleCooldown: 0, mantle: null,
     facing: 0, airTime: 0, landSpeed: 0, events: [],
   };
@@ -214,17 +219,36 @@ export function createPlayer(x, y, z) {
 export function teleport(p, x, y, z) {
   p.x = x; p.y = y; p.z = z;
   p.vx = p.vy = p.vz = 0;
-  p.grapple = null; p.mantle = null; p.wallRun = false; p.grounded = false;
+  p.grapple = null; p.mantle = null; p.wallRun = false; p.wallClimb = false; p.grounded = false;
 }
 
 /** Where the grapple would attach if fired now, or null. The ray starts at the camera but skips anything between
  * the camera and the courier. */
+// Aim assist: when the crosshair ray finds nothing in range, nearby rays (up to ~4 degrees off) are tried too.
+const ASSIST = [];
+for (const r of [0.03, 0.07]) for (let i = 0; i < 8; i++) ASSIST.push([Math.cos(i * Math.PI / 4) * r, Math.sin(i * Math.PI / 4) * r]);
+
 export function aimGrapple(world, p, input) {
   const T = TUNING, d = input.aimDir, o = input.aimOrigin;
   const cx = p.x, cy = p.y + T.ropeAttach, cz = p.z;
   const t0 = Math.max(0, (cx - o.x) * d.x + (cy - o.y) * d.y + (cz - o.z) * d.z);
   const sx = o.x + d.x * t0, sy = o.y + d.y * t0, sz = o.z + d.z * t0;
-  const hit = world.raycast(sx, sy, sz, d.x, d.y, d.z, T.grappleRange + 14);
+  const first = castGrapple(world, sx, sy, sz, d.x, d.y, d.z, cx, cy, cz);
+  if (first) return first;
+  let ux = -d.z, uz = d.x; const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;   // two axes across the ray
+  const vx = d.y * uz, vy = d.z * ux - d.x * uz, vz = -d.y * ux;
+  for (const [a, b] of ASSIST) {
+    let rx = d.x + ux * a + vx * b, ry = d.y + vy * b, rz = d.z + uz * a + vz * b;
+    const l = Math.hypot(rx, ry, rz); rx /= l; ry /= l; rz /= l;
+    const h = castGrapple(world, sx, sy, sz, rx, ry, rz, cx, cy, cz);
+    if (h) return h;
+  }
+  return null;
+}
+
+function castGrapple(world, sx, sy, sz, dx, dy, dz, cx, cy, cz) {
+  const T = TUNING;
+  const hit = world.raycast(sx, sy, sz, dx, dy, dz, T.grappleRange + 14);
   if (!hit) return null;
   const dist = Math.hypot(hit.x - cx, hit.y - cy, hit.z - cz);
   if (dist > T.grappleRange || dist < T.grappleMinDist) return null;
@@ -256,6 +280,7 @@ export function stepPlayer(p, input, dt, world) {
   p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
   p.grappleCooldown = Math.max(0, p.grappleCooldown - dt);
   p.wallContactAge += dt;
+  p.wallBlockT = Math.max(0, p.wallBlockT - dt);
   if (input.jumpPressed) p.jumpBuffer = T.jumpBufferTime;
 
   let wishX = input.moveX, wishZ = input.moveZ;
@@ -272,15 +297,27 @@ export function stepPlayer(p, input, dt, world) {
       const len = Math.hypot(hit.x - p.x, hit.y - (p.y + T.ropeAttach), hit.z - p.z);
       // a hook on a roof (its top face, or the ledge assist over its edge) lets you climb onto that roof
       const roof = hit.ny > 0 || hit.ledge ? hit.box : null;
-      p.grapple = { x: hit.x, y: hit.y, z: hit.z, len, boxId: hit.box.id, roof };
-      p.wallRun = false;
+      // a roof hook zips you up to it; a hook on a wall is a swing line of fixed length (gravity does the rest)
+      p.grapple = { x: hit.x, y: hit.y, z: hit.z, len, boxId: hit.box.id, roof, yank: 0, yankLen: len };
+      if (p.grounded && !roof) {
+        // from the ground, shorten the line until the bottom of its arc is above where you stand, so you swing up
+        // and away instead of being dragged along the street
+        const clear = hit.y - T.ropeAttach - (p.y + 1);
+        if (clear > T.grappleMinLen && clear < len) { p.grapple.yank = T.grappleYankMax; p.grapple.yankLen = clear; }
+      }
+      p.wallRun = false; p.wallClimb = false;
       p.events.push('grapple');
       if (p.grounded && hit.y > p.y + T.ropeAttach) { p.vy = Math.max(p.vy, 5); p.grounded = false; }
     }
   }
   if (p.grapple && !input.grappleHeld) {
     releaseGrapple(p);
-    if (p.vy > -2) p.vy += T.releaseBoost;
+    if (p.vy > -4) p.vy += T.releaseBoost;   // let go on the up-swing to fly
+  }
+
+  // Steering away from a wall you're climbing or clinging to lets go of it (before it can lift you this step).
+  if (p.wallClimb && wishLen > 0.1 && -(wishX * p.wallNx + wishZ * p.wallNz) < -0.2) {
+    p.wallClimb = false; p.wallRunBlocked = p.wallBoxId; p.wallBlockT = T.wallRegrab; p.vy = Math.min(p.vy, 0);
   }
 
   // Horizontal control.
@@ -297,6 +334,12 @@ export function stepPlayer(p, input, dt, world) {
     const maxDelta = (wishLen > 0.05 ? T.groundAccel : T.groundDecel) * dt;
     if (dl > maxDelta) { p.vx += (dvx / dl) * maxDelta; p.vz += (dvz / dl) * maxDelta; }
     else { p.vx = tvx; p.vz = tvz; }
+  } else if (p.wallClimb) {
+    // straight up the wall: a little sideways steering, and a push into the wall to keep contact
+    const tx = -p.wallNz, tz = p.wallNx;
+    const side = wishX * tx + wishZ * tz;
+    p.vx = tx * side * 3.5 - p.wallNx * 1.5;
+    p.vz = tz * side * 3.5 - p.wallNz * 1.5;
   } else if (p.wallRun) {
     const tx = -p.wallNz, tz = p.wallNx;
     let s = p.vx * tx + p.vz * tz;
@@ -304,6 +347,16 @@ export function stepPlayer(p, input, dt, world) {
     s = sign * Math.max(Math.abs(s), T.wallRunSpeed);
     p.vx = tx * s - p.wallNx * 1.5;   // a small push into the wall keeps contact while running along it
     p.vz = tz * s - p.wallNz * 1.5;
+  } else if (wishLen > 0.05 && p.grapple && !p.grapple.roof && !input.reel) {
+    // swinging: steering along the swing (across the line) pumps it, with no cap below maxHorizontal, so swings build
+    // speed and height
+    const gr = p.grapple;
+    let ux = gr.x - p.x, uy = gr.y - (p.y + T.ropeAttach), uz = gr.z - p.z;
+    const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
+    const along = wishX * ux + wishZ * uz;
+    p.vx += (wishX - along * ux) * T.swingAccel * dt;
+    p.vy += (-along * uy) * T.swingAccel * dt;
+    p.vz += (wishZ - along * uz) * T.swingAccel * dt;
   } else if (wishLen > 0.05) {
     const wdx = wishX / wishLen, wdz = wishZ / wishLen;
     const add = T.runSpeed * wishLen - (p.vx * wdx + p.vz * wdz);
@@ -322,26 +375,41 @@ export function stepPlayer(p, input, dt, world) {
       releaseGrapple(p);
       p.vy = Math.max(p.vy, 0) + T.grappleJumpUp; p.jumpBuffer = 0;
       p.events.push('launch');
+    } else if (p.wallClimb) {
+      // kick back off a wall you're climbing: out and up, ready to grapple
+      p.vx = p.wallNx * T.wallJumpOut * 0.8; p.vz = p.wallNz * T.wallJumpOut * 0.8;
+      p.vy = T.jumpSpeed;
+      p.wallRunBlocked = p.wallBoxId; p.wallBlockT = T.wallRegrab; p.wallClimb = false; p.wallContactAge = 99; p.jumpBuffer = 0;
+      p.events.push('walljump');
     } else if (p.wallRun || p.wallContactAge < T.wallJumpGrace) {
       p.vx += p.wallNx * T.wallJumpOut; p.vz += p.wallNz * T.wallJumpOut;
       p.vy = T.wallJumpUp;
-      p.wallRunBlocked = p.wallBoxId; p.wallRun = false; p.wallContactAge = 99; p.jumpBuffer = 0;
+      p.wallRunBlocked = p.wallBoxId; p.wallBlockT = T.wallRegrab; p.wallRun = false; p.wallContactAge = 99; p.jumpBuffer = 0;
       p.events.push('walljump');
     }
   }
 
   // Gravity. Flat wall runs: no height gained or lost while on the wall.
   if (p.wallRun) p.vy = 0;
+  else if (p.wallClimb) p.vy = wishLen < 0.1 ? 0 : T.wallClimbSpeed;   // no input: cling to the wall
   else p.vy = Math.max(p.vy - T.gravity * dt, -T.maxFall);
 
   // Grapple: reel in and pull toward the anchor.
+  // A roof hook (or Shift held, or the first moment of a swing started on the ground) reels in and pulls toward the
+  // anchor. Otherwise the line keeps its length and you swing on it.
   if (p.grapple) {
     const gr = p.grapple;
-    gr.len = Math.max(T.grappleMinLen, gr.len - T.grappleReel * dt);
-    const dx = gr.x - p.x, dy = gr.y - (p.y + T.ropeAttach), dz = gr.z - p.z;
-    const d = Math.hypot(dx, dy, dz);
-    if (d > T.grappleMinLen) {
-      p.vx += (dx / d) * T.grapplePull * dt; p.vy += (dy / d) * T.grapplePull * dt; p.vz += (dz / d) * T.grapplePull * dt;
+    if (gr.yank > 0) {
+      gr.yank = Math.max(0, gr.yank - dt);
+      gr.len = Math.max(gr.yankLen, gr.len - T.grappleYankReel * dt);
+      if (gr.len <= gr.yankLen) gr.yank = 0;
+    } else if (gr.roof || input.reel) {
+      gr.len = Math.max(T.grappleMinLen, gr.len - T.grappleReel * dt);
+      const dx = gr.x - p.x, dy = gr.y - (p.y + T.ropeAttach), dz = gr.z - p.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d > T.grappleMinLen) {
+        p.vx += (dx / d) * T.grapplePull * dt; p.vy += (dy / d) * T.grapplePull * dt; p.vz += (dz / d) * T.grapplePull * dt;
+      }
     }
   }
 
@@ -354,7 +422,14 @@ export function stepPlayer(p, input, dt, world) {
   p.grounded = false;
   p.groundId = null;
   moveWithCollision(p, world, p.vx * dt, p.vy * dt, p.vz * dt, wasGrounded, wishX, wishZ);
-  if (p.mantle) return;
+  if (p.mantle) { p.wallClimb = false; return; }
+  if (p.wallClimb && p.vy < 0) {
+    // a ceiling stopped the climb. Floor bands, sills and balconies stick out past the wall: lean out past them and
+    // keep climbing. A roof slab or cornice: climb over its lip. A real overhang with no room on top: drop off.
+    if (leanPast(p, world)) p.vy = T.wallClimbSpeed;
+    else if (vaultOver(p, world, -p.wallNx, -p.wallNz, T.height + 2.2)) return;
+    else { p.wallClimb = false; p.wallRunBlocked = p.wallBoxId; p.wallBlockT = 99; }
+  }
 
   // Walking down a slope or off a low step: stay on the ground instead of falling a frame at a time.
   if (wasGrounded && !p.grounded && p.vy <= 0 && !p.grapple) {
@@ -390,26 +465,61 @@ export function stepPlayer(p, input, dt, world) {
     p.airTime += dt;
   }
 
-  // Wall run start / end.
-  if (!p.grounded && !p.grapple && p.wallContactAge < 0.05) {
-    const tx = -p.wallNz, tz = p.wallNx;
-    const along = Math.abs(p.vx * tx + p.vz * tz);
-    const away = wishX * p.wallNx + wishZ * p.wallNz;
-    if (!p.wallRun && along >= T.wallRunMinSpeed && p.wallBoxId !== p.wallRunBlocked && p.vy > -9 && away < 0.3) {
-      p.wallRun = true; p.wallRunTime = 0; p.vy = 0;
-      p.events.push('wallrun');
+  // Stick to a wall you steer toward in the air, so grabbing walls is forgiving.
+  if (!p.grounded && !p.grapple && !p.wallRun && !p.wallClimb && p.wallContactAge > 0.05 && wishLen > 0.3) {
+    const wdx = wishX / wishLen, wdz = wishZ / wishLen;
+    const hit = world.raycast(p.x, p.y + T.height * 0.5, p.z, wdx, 0, wdz, T.radius + T.wallStick);
+    if (hit && hit.ny === 0 && hit.t > T.radius) {
+      const go = hit.t - T.radius + 0.02;
+      moveWithCollision(p, world, wdx * go, 0, wdz * go, false, wishX, wishZ);
+      if (p.mantle) return;
+    }
+  }
+
+  // Wall climb / wall run start and end. Push into a wall taller than a mantle to run straight up it (from the ground
+  // or the air); move along a wall in the air to run along it, keeping your height.
+  const canGrab = p.wallBoxId !== p.wallRunBlocked || p.wallBlockT <= 0;
+  // swinging into a wall sticks you to it (the line lets go): cling there, or climb if you push into it
+  const swingHit = p.grapple && !p.grapple.roof && !input.reel && p.wallContactAge < 0.06 && wallAbove(p, world);
+  if (swingHit) { releaseGrapple(p); p.grappleCooldown = 0; }
+  if (!p.grapple && p.wallContactAge < 0.06 && canGrab && !p.wallClimb) {
+    const into = -(wishX * p.wallNx + wishZ * p.wallNz);
+    if ((into > 0.45 || swingHit) && wallAbove(p, world)) {
+      p.wallClimb = true; p.wallRun = false; p.grounded = false; p.vy = wishLen < 0.1 ? 0 : T.wallClimbSpeed;
+      p.events.push('wallclimb');
+    } else if (!p.grounded && !p.wallRun) {
+      const tx = -p.wallNz, tz = p.wallNx;
+      const along = Math.abs(p.vx * tx + p.vz * tz);
+      const away = wishX * p.wallNx + wishZ * p.wallNz;
+      if (along >= T.wallRunMinSpeed && p.vy > -12 && away < 0.3) {
+        p.wallRun = true; p.wallRunTime = 0; p.vy = 0;
+        p.events.push('wallrun');
+      }
+    }
+  }
+  if (p.wallClimb) {
+    const into = -(wishX * p.wallNx + wishZ * p.wallNz);
+    if (p.wallContactAge > 0.1) {
+      // ran off the top (or past the wall's end): step onto whatever is just ahead, or vault forward over it
+      if (vaultOver(p, world, -p.wallNx, -p.wallNz, T.mantleHeight)) return;
+      p.wallClimb = false;
+      p.vx = -p.wallNx * 5; p.vz = -p.wallNz * 5; p.vy = Math.max(p.vy, 5);
+      p.events.push('vault');
+    } else if ((wishLen > 0.1 && into < -0.2) || p.grapple) {   // steer away from the wall to drop off
+      p.wallClimb = false; p.wallRunBlocked = p.wallBoxId; p.wallBlockT = T.wallRegrab;
     }
   }
   if (p.wallRun) {
     p.wallRunTime += dt;
     const away = wishX * p.wallNx + wishZ * p.wallNz;
     if (p.wallRunTime > T.wallRunMaxTime || p.wallContactAge > 0.12 || p.grounded || p.grapple || away > 0.6) {
-      p.wallRun = false; p.wallRunBlocked = p.wallBoxId;
+      p.wallRun = false; p.wallRunBlocked = p.wallBoxId; p.wallBlockT = T.wallRegrab;
     }
   }
 
   const speed = Math.hypot(p.vx, p.vz);
-  if (p.wallRun || speed > 0.6) p.facing = Math.atan2(p.vx, p.vz);
+  if (p.wallClimb) p.facing = Math.atan2(-p.wallNx, -p.wallNz);
+  else if (p.wallRun || speed > 0.6) p.facing = Math.atan2(p.vx, p.vz);
 }
 
 /**
@@ -433,8 +543,44 @@ function climbOntoRoof(p, world) {
     const s = world.surfaceBelow(tx, b.maxY + 2.2, tz, T.radius * 0.7);
     if (s.y < b.maxY - 0.3 || s.y > b.maxY + T.stepHeight) continue;
     if (!spaceFree(world, tx, s.y + 0.001, tz)) continue;
-    p.grapple = null; p.wallRun = false;
+    p.grapple = null; p.wallRun = false; p.wallClimb = false;
     p.mantle = { t: 0, fx: p.x, fy: p.y, fz: p.z, tx, ty: s.y + 0.001, tz, dirX: dx, dirZ: dz };
+    p.events.push('mantle');
+    return true;
+  }
+  return false;
+}
+
+/** Is there wall in front of you above mantle reach? (then pushing into it climbs it rather than mantling) */
+function wallAbove(p, world) {
+  const T = TUNING, fx = p.x - p.wallNx * (T.radius + 0.3), fz = p.z - p.wallNz * (T.radius + 0.3);
+  const y = p.y + T.mantleHeight + 0.3;
+  return world.query(fx - 0.1, y, fz - 0.1, fx + 0.1, y + 0.2, fz + 0.1, leanScratch).length > 0;
+}
+
+/** Climbing into the underside of something that sticks out up to 1.2 m (a floor band, a sill, a balcony): step out past it. */
+const leanScratch = [];
+function leanPast(p, world) {
+  for (const k of [0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1.0, 1.2]) {
+    const tx = p.x + p.wallNx * k, tz = p.z + p.wallNz * k;
+    if (spaceFree(world, tx, p.y + 0.12, tz)) { p.x = tx; p.z = tz; p.y += 0.12; return true; }
+  }
+  return false;
+}
+
+/**
+ * Climb over the top of a wall you're on: look for standing room 0.5 to 3 m ahead (in dirX/dirZ) whose surface is
+ * above your feet and at most maxRise up, and mantle onto it. Gets you past roof slabs and cornices that stick out.
+ */
+function vaultOver(p, world, dirX, dirZ, maxRise) {
+  const T = TUNING;
+  for (const ahead of [0.5, 0.9, 1.4, 2.0, 2.7, 3.4]) {
+    const tx = p.x + dirX * (T.radius + ahead), tz = p.z + dirZ * (T.radius + ahead);
+    const s = world.surfaceBelow(tx, p.y + maxRise + 0.01, tz, T.radius * 0.7);
+    if (s.y <= p.y + 0.05 || s.y > p.y + maxRise) continue;
+    if (!spaceFree(world, tx, s.y + 0.001, tz)) continue;
+    p.grapple = null; p.wallRun = false; p.wallClimb = false;
+    p.mantle = { t: 0, fx: p.x, fy: p.y, fz: p.z, tx, ty: s.y + 0.001, tz, dirX, dirZ };
     p.events.push('mantle');
     return true;
   }
@@ -555,16 +701,15 @@ function moveAxis(p, world, axis, delta, onGround, wishX, wishZ) {
   if (ledge > T.stepHeight && ledge <= T.mantleHeight && pushing && p.vy < 12) {
     const tx = p.x - nx * (r + 0.45), tz = p.z - nz * (r + 0.45), ty = blocker.maxY + 0.001;
     if (spaceFree(world, tx, ty, tz) && spaceFree(world, p.x, ty, p.z)) {
-      p.grapple = null; p.wallRun = false;
+      p.grapple = null; p.wallRun = false; p.wallClimb = false;
       p.mantle = { t: 0, fx: p.x, fy: p.y, fz: p.z, tx, ty, tz, dirX: -nx, dirZ: -nz };
       p.events.push('mantle');
       return;
     }
   }
 
-  if (!onGround) {
-    p.wallNx = nx; p.wallNz = nz; p.wallBoxId = blocker.id; p.wallContactAge = 0;
-  }
+  // recorded on the ground too, so running into a tall wall starts a climb
+  p.wallNx = nx; p.wallNz = nz; p.wallBoxId = blocker.id; p.wallContactAge = 0;
 }
 
 /**
