@@ -737,7 +737,9 @@ export function solidBoxes(parts) {
 // of the courier's head; it must never end up inside a building, because the inside of a part is drawn as a dark
 // block filling the screen. Rays that start inside a box report no hit, so every ray here starts at the head,
 // which the courier's own collision keeps out of walls.
-export const CAMERA = { pivotY: 1.35, shoulder: 0.55, wallGap: 0.3, minDist: 0.2, floorGap: 0.35 };
+// clear: how far the camera stays from every wall. The near clip plane (0.15 m) has corners about 0.25 m from the
+// camera at courier mode's field of view; any wall closer than that is cut open and its dark inside shows.
+export const CAMERA = { pivotY: 1.35, shoulder: 0.55, wallGap: 0.3, minDist: 0.2, floorGap: 0.35, clear: 0.3 };
 
 /** Pivot and look direction for a courier standing at foot, plus how far back the camera can go (≤ want). */
 export function cameraRig(world, foot, yaw, pitch, want) {
@@ -768,5 +770,37 @@ export function placeCamera(world, rig, dist, out = {}) {
       if (k < 1) { out.x = pivot.x + dx * k; out.y = pivot.y + dy * k; out.z = pivot.z + dz * k; }
     }
   }
+  keepClear(world, out, CAMERA.clear);
   return out;
+}
+
+const _near = [];
+/**
+ * Moves p until no box is within r of it: the rays above only keep the camera's centre out of walls, but a wall
+ * beside it, or one right behind it when the courier presses against it, still cuts the near clip plane.
+ */
+export function keepClear(world, p, r) {
+  for (let pass = 0; pass < 6; pass++) {
+    const near = world.query(p.x - r, p.y - r, p.z - r, p.x + r, p.y + r, p.z + r, _near);
+    let moved = false;
+    for (const b of near) {
+      const cx = Math.min(Math.max(p.x, b.minX), b.maxX), cy = Math.min(Math.max(p.y, b.minY), b.maxY), cz = Math.min(Math.max(p.z, b.minZ), b.maxZ);
+      const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz, d = Math.hypot(dx, dy, dz);
+      if (d >= r - 1e-4) continue;
+      if (d > 1e-6) { const k = (r - d) / d + 1e-4; p.x += dx * k; p.y += dy * k; p.z += dz * k; }
+      else {
+        // centre inside the box: out through the nearest face
+        const opts = [[p.x - b.minX, 'x', b.minX - r], [b.maxX - p.x, 'x', b.maxX + r], [p.y - b.minY, 'y', b.minY - r],
+          [b.maxY - p.y, 'y', b.maxY + r], [p.z - b.minZ, 'z', b.minZ - r], [b.maxZ - p.z, 'z', b.maxZ + r]];
+        let best = opts[0];
+        for (const o of opts) if (o[0] < best[0]) best = o;
+        p[best[1]] = best[2];
+      }
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  const floor = world.groundAt(p.x, p.z) + CAMERA.floorGap;
+  if (p.y < floor) p.y = floor;
+  return p;
 }

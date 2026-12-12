@@ -254,7 +254,10 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
 // --- camera ---------------------------------------------------------------------------------------------------
 {
   // the camera must never sit inside a building (the inside of a body is drawn as a dark block over the screen)
-  const inside = (w, c) => w.boxes.some((b) => b && c.x > b.minX && c.x < b.maxX && c.y > b.minY && c.y < b.maxY && c.z > b.minZ && c.z < b.maxZ);
+  // The near clip plane's corners reach about 0.25 m from the camera, so a wall closer than that is cut open and
+  // the dark inside shows as a box over part of the screen: a camera counts as bad when any wall is within 0.27 m.
+  const gap = (b, c) => Math.hypot(Math.max(b.minX - c.x, 0, c.x - b.maxX), Math.max(b.minY - c.y, 0, c.y - b.maxY), Math.max(b.minZ - c.z, 0, c.z - b.maxZ));
+  const inside = (w, c) => w.boxes.some((b) => b && gap(b, c) < 0.27);
   const sweep = (w, foot) => {
     let bad = 0, n = 0;
     for (let yi = 0; yi < 24; yi++) for (const pitch of [-0.6, -0.2, 0.3, 0.9]) for (const want of [2.6, 5.2, 9]) {
@@ -267,19 +270,26 @@ const aimAt = (o, t) => { const l = Math.hypot(t.x - o.x, t.y - o.y, t.z - o.z);
     // wall running: the courier's side is 0.32 m from a tall wall, so the old shoulder offset put the pivot in it
     const w = flat(); block(w, -12, -20, -0.32, 20, 40);
     const r = sweep(w, { x: 0, y: 6, z: 0 });
-    check('camera stays out of a wall the courier is running along', r.bad === 0, `${r.bad}/${r.n} inside`);
+    check('camera stays out of a wall the courier is running along', r.bad === 0, `${r.bad}/${r.n} too close`);
+  }
+  {
+    // climbing or clinging: the courier's front is against the wall, and you look back at it or along it
+    const w = flat(); block(w, -12, 0.32, 12, 2, 60); block(w, -12, -0.6, 12, 0.32, 9.3, 0, 9.0);
+    let bad = 0, n = 0;
+    for (const y of [3, 7.0, 9.3, 20]) { const r = sweep(w, { x: 0, y, z: 0 }); bad += r.bad; n += r.n; }
+    check('camera stays out of a wall the courier is climbing', bad === 0, `${bad}/${n} too close`);
   }
   {
     // a narrow alley between two towers, and a corner
     const w = flat(); block(w, -12, -20, -0.6, 20, 40); block(w, 0.6, -20, 12, 20, 40); block(w, -12, 1.2, 12, 8, 40);
     const r = sweep(w, { x: 0, y: 0, z: 0 });
-    check('camera stays out of buildings in a narrow alley corner', r.bad === 0, `${r.bad}/${r.n} inside`);
+    check('camera stays out of buildings in a narrow alley corner', r.bad === 0, `${r.bad}/${r.n} too close`);
   }
   {
     // under an overhang, looking up: lifting the camera off the ground must not push it into the slab above
     const w = flat(); block(w, -10, -10, 10, 10, 6, 0, 2.2);
     const r = sweep(w, { x: 0, y: 0, z: 0 });
-    check('camera stays out of an overhang the courier stands under', r.bad === 0, `${r.bad}/${r.n} inside`);
+    check('camera stays out of an overhang the courier stands under', r.bad === 0, `${r.bad}/${r.n} too close`);
   }
 }
 
