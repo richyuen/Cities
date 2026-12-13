@@ -5,11 +5,11 @@
 // use it as a street plan. captureCity() copies out its roads, zoning, parks and civic buildings, the world is
 // cleared and the simulation reset (a new city's $50,000), and createWatch() then plays it the way a player would,
 // one decision at a time, with the money the city actually has:
-//  - streets: it buys the planned street that opens the most land per dollar, weighted by RCI demand for that
-//    land and by how close it is to the city so far (tools' price per metre, bridges at 3x); a street that opens no
-//    land (the highway, connectors) waits until nothing better is left. It buys the next street only once the lots
-//    it opened before have mostly filled, or a while has passed, as a player expands when land runs out;
-//    (the plan's lanes count as streets: they are how the industrial estate is reached);
+//  - streets: it buys the planned road that opens the most land per dollar, weighted by RCI demand for that
+//    land and by how close it is to the city so far (tools' price per metre, bridges at 3x); a road that opens no
+//    land (the highway, connectors) waits until nothing better is left. A street must join a built street and a
+//    lane (a footpath; most industrial land is reached by lanes) must touch a built road, so the network stays one
+//    piece. It buys the next road only once the lots it opened before have mostly filled, or a while has passed;
 //  - zoning: once a block's first street is in, the block's planned zoning and parks go in (both free, as in the
 //    game; cells under a planned service stay unzoned);
 //  - services: when enough grown buildings lack power, water, a school, police, a fire station or a clinic (the
@@ -36,15 +36,15 @@ const PRICE_PER_M = { street: 100, avenue: 200, highway: 400, path: 20 };
 const BRIDGE_MUL = 3;
 const STAMP_COST = { power_plant: 8000, water_tower: 4000, fire_department: 6000, police_station: 5000, school: 5000, hospital: 8000 };
 const BUS_COST = 6 * 400 + 2000;
-// When a service is worth buying: grown buildings it would serve, and population first (simulation coverage
-// layers and Chebyshev radii in cells, simulation/model.js).
+// When a service is worth buying: grown buildings it would serve, population first, and for civic buildings at
+// most one per `per` people (simulation coverage layers and Chebyshev radii in cells, simulation/model.js).
 const SERVICE = {
-  power_plant: { layer: 'power', radius: 18, need: 10, pop: 100, label: 'a power plant' },
-  water_tower: { layer: 'water', radius: 14, need: 10, pop: 100, label: 'a water tower' },
-  school: { layer: 'school', radius: 14, need: 12, pop: 300, label: 'a school' },
-  police_station: { layer: 'police', radius: 14, need: 12, pop: 600, label: 'a police station' },
-  fire_department: { layer: 'fire', radius: 14, need: 12, pop: 600, label: 'a fire station' },
-  hospital: { layer: 'hospital', radius: 16, need: 16, pop: 1200, label: 'a clinic' },
+  power_plant: { layer: 'power', radius: 18, need: 24, pop: 100, label: 'a power plant' },
+  water_tower: { layer: 'water', radius: 14, need: 24, pop: 100, label: 'a water tower' },
+  school: { layer: 'school', radius: 14, need: 25, pop: 1500, per: 4000, label: 'a school' },
+  police_station: { layer: 'police', radius: 14, need: 30, pop: 3000, per: 6000, label: 'a police station' },
+  fire_department: { layer: 'fire', radius: 14, need: 30, pop: 2500, per: 6000, label: 'a fire station' },
+  hospital: { layer: 'hospital', radius: 16, need: 40, pop: 5000, per: 8000, label: 'a clinic' },
 };
 const BUS_POP = 1200;
 const START = [-205, 0]; // where the first street goes (see bestRoad)
@@ -356,7 +356,6 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
 
   // --- the player's decisions ---
   const served = new Set();      // planned zone cells that have a street beside them
-  const builtNodes = new Set();  // street ends already in
   const visited = new Set();     // districts whose title card has been shown
   const filled = new Set();      // districts whose first block has been zoned
   let roadsLeft = plan.roads.length;
@@ -366,9 +365,28 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
   function note(m) { moves.push(`d${1 + Math.floor(S.gameTime / (ctx.clock.dayLengthSec || 600))} ${m}`); if (moves.length > 400) moves.shift(); }
   function weightOf(zone, demand) { return 0.1 + (demand?.[zone] ?? 0.5); }
 
-  // Streets meeting at each street end, for the look-ahead below.
-  const atNode = new Map();
-  for (const r of plan.roads) for (const k of [r.ka, r.kb]) { if (!atNode.has(k)) atNode.set(k, []); atNode.get(k).push(r); }
+  // What each planned road joins: roads sharing an end, and for a lane (a footpath: the game does not join paths
+  // to the street network) the streets its ends touch. Streets are bought only joined to a built street, so the
+  // network stays one piece; a lane only once a road it joins is in, so no block grows off an orphan lane.
+  const links = new Map(plan.roads.map((r) => [r, new Set()]));
+  {
+    const atNode = new Map();
+    for (const r of plan.roads) for (const k of [r.ka, r.kb]) { if (!atNode.has(k)) atNode.set(k, []); atNode.get(k).push(r); }
+    for (const list of atNode.values()) for (const a of list) for (const b of list) if (a !== b) links.get(a).add(b);
+    const segDist = (p, r) => {
+      const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((p.x - r.a.x) * dx + (p.z - r.a.z) * dz) / L2));
+      return Math.hypot(p.x - (r.a.x + t * dx), p.z - (r.a.z + t * dz));
+    };
+    const streets = plan.roads.filter((r) => r.kind !== 'path');
+    for (const p of plan.roads) {
+      if (p.kind !== 'path') continue;
+      for (const st of streets) if (segDist(p.a, st) <= world.cellSize || segDist(p.b, st) <= world.cellSize) { links.get(p).add(st); links.get(st).add(p); }
+    }
+  }
+  const isLane = (r) => r.kind === 'path';
+  /** Can `r` be bought now without leaving it cut off? A street needs a built street at one end, a lane any built road. */
+  const joined = (r) => { for (const o of links.get(r)) if (o.built && (isLane(r) || !isLane(o))) return true; return false; };
 
   /** The planned street worth buying next, or null when none is left. A street is scored by the best land per
    * dollar along a run of up to four unbuilt streets starting with it, so the city will pay for a street that
@@ -394,37 +412,40 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     else {
       // The first street: where homes and shops (downtown) meet factory land (the industrial district), so the
       // first residents have jobs to go to. Downtown alone stalls at a few hundred people with no work for them.
+      // It is a real street (lanes hang off streets); the land its lanes open counts too.
       let first = null, firstScore = -1;
       for (const r of plan.roads) {
-        if (Math.hypot(r.mx - START[0], r.mz - START[1]) > 160) continue;
-        const kinds = new Set(r.near.map((c) => plan.zoneAt.get(c).zone));
+        if (isLane(r) || Math.hypot(r.mx - START[0], r.mz - START[1]) > 220) continue;
+        const cells = [...r.near];
+        for (const o of links.get(r)) if (isLane(o)) cells.push(...o.near);
+        const kinds = new Set(cells.map((c) => plan.zoneAt.get(c).zone));
         if (!kinds.has('i') || kinds.size < 2) continue;
-        const sc = r.near.length / Math.max(1, r.cost);
+        const sc = cells.length / Math.max(1, r.cost);
         if (sc > firstScore) { firstScore = sc; first = r; }
       }
       if (first) return first;
     }
+    // Best land per dollar over a run of up to 4 roads starting with r (a street may lead on to streets or lanes,
+    // a lane only to lanes), so a street that opens little itself but leads to good land still scores.
     const runScore = (r) => {
       let best = 0;
-      const walk = (road, from, v, cost, depth, seen) => {
+      const walk = (road, v, cost, depth, seen) => {
         v += value.get(road); cost += road.cost;
         if (v > 0) best = Math.max(best, v / Math.max(1, cost));
         if (depth >= 4) return;
-        const far = from === road.ka ? road.kb : road.ka;
-        for (const nx of atNode.get(far) || []) {
-          if (nx.built || seen.has(nx)) continue;
-          seen.add(nx); walk(nx, far, v, cost, depth + 1, seen); seen.delete(nx);
+        for (const nx of links.get(road)) {
+          if (nx.built || seen.has(nx) || (isLane(road) && !isLane(nx))) continue;
+          seen.add(nx); walk(nx, v, cost, depth + 1, seen); seen.delete(nx);
         }
       };
-      const starts = n ? [r.ka, r.kb].filter((k) => builtNodes.has(k)) : [r.ka, r.kb];
-      for (const k of starts.length ? starts : [r.ka]) walk(r, k, 0, 0, 1, new Set([r]));
+      walk(r, 0, 0, 1, new Set([r]));
       return best;
     };
     let best = null, bestScore = -1;
-    for (const pass of [true, false]) { // connected streets first; a stray piece only when nothing joins on
+    for (const pass of [true, false]) { // joined roads first; a stray piece only when nothing joins on
       for (const r of plan.roads) {
         if (r.built) continue;
-        if (pass && n && !builtNodes.has(r.ka) && !builtNodes.has(r.kb)) continue;
+        if (pass ? n && !joined(r) : isLane(r)) continue; // a lane is never bought cut off
         const d = n ? Math.hypot(r.mx - cx, r.mz - cz) : Math.hypot(r.mx, r.mz);
         const per = runScore(r);
         // Land per dollar, nearer the city first; a street that leads to nothing comes last.
@@ -472,21 +493,24 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     for (const kind of Object.keys(SERVICE)) {
       const def = SERVICE[kind];
       if (pop < def.pop) continue;
+      if (def.per && plan.services.filter((sv) => sv.built && sv.kind === kind).length >= Math.max(1, Math.floor(pop / def.per))) continue;
       // The coverage grid catches up with a new service on the next simulation ticks: give it a moment.
       if (S.gameTime - (lastBuilt[kind] ?? -1e9) < 60) continue;
       const lack = unserved(def.layer);
       if (lack.length < def.need) continue;
+      const covers = (sv) => { let v = 0; for (const [i, j] of lack) if (Math.max(Math.abs(i - sv.ci), Math.abs(j - sv.cj)) <= def.radius) v++; return v; };
       let best = null, bestValue = 0;
       for (const sv of plan.services) {
         if (sv.built || sv.kind !== kind || !fits(sv.rec)) continue;
-        let v = 0;
-        for (const [i, j] of lack) if (Math.max(Math.abs(i - sv.ci), Math.abs(j - sv.cj)) <= def.radius) v++;
+        const v = covers(sv);
         if (v > bestValue) { bestValue = v; best = sv; }
       }
-      if (best && bestValue >= Math.min(def.need, lack.length)) return { svc: best, def };
-      // The old city's site is built over or far from where people live now: find a free spot, as a player would.
+      // The old city's site when it serves nearly as many as the best free spot by the thickest unserved cluster
+      // (the old site may be built over or far from where people live now), as a player would place it.
       const spot = findSpot(kind, def, lack);
-      if (spot) return { svc: spot, def };
+      const spotValue = spot ? covers(spot) : 0;
+      if (best && bestValue >= def.need && bestValue >= spotValue * 0.75) return { svc: best, def };
+      if (spot && spotValue >= def.need) return { svc: spot, def };
     }
     return null;
   }
@@ -614,7 +638,6 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     note(`${r.kind} $${r.cost} d${r.district} opens ${r.near.filter((c) => !served.has(c)).length}`);
     S.waitedGate = 0;
     r.built = true; roadsLeft--;
-    builtNodes.add(r.ka); builtNodes.add(r.kb);
     addRoad(r);
     for (const c of r.near) served.add(c);
     for (const t of r.blocks) openBlock(t);
