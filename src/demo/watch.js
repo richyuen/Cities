@@ -55,6 +55,10 @@ const GATE_LOTS = 30;
 const GATE_MAX = 90;
 // Money kept back: a street is bought only if this much is left after it.
 const STREET_RESERVE = 3000;
+// A street joining two built street ends is bought ahead of other roads up to this price (see pickRoad)...
+const CLOSER_MAX = 12000;
+const EARLY_POP = 2000; // below this many people, street choice ignores RCI demand (see pickRoad)
+const CLOSER_SPARE = 15000; // ...and only with this much to spare, so it never starves the young city of land
 
 /** Districts in build order. `test` sorts a point into a district (first match wins, outskirts takes the rest);
  * the highway chapter holds the highway and its ramps whatever their position. Boxes follow demo/citygen.js. */
@@ -385,6 +389,8 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     }
   }
   const isLane = (r) => r.kind === 'path';
+  const streetEnds = new Set(); // plan node keys where a built street (not a lane) ends
+  const builtKinds = new Set(); // service kinds the watch has actually built
   /** Can `r` be bought now without leaving it cut off? A street needs a built street at one end, a lane any built road. */
   const joined = (r) => { for (const o of links.get(r)) if (o.built && (isLane(r) || !isLane(o))) return true; return false; };
 
@@ -399,7 +405,11 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     return roadPick;
   }
   function pickRoad() {
-    const demand = simApi()?.getDemand?.();
+    // Demand only steers once the town has some size: in the first hours it swings with every new block, so the
+    // same city would open different streets from one watch to the next (and some of those starts stall for a day
+    // with no shop land). Until then every kind of land counts the same, and day one always plays out the same way.
+    const pop0 = simApi()?.getStats?.()?.population ?? 0;
+    const demand = pop0 >= EARLY_POP ? simApi()?.getDemand?.() : null;
     let cx = 0, cz = 0, n = 0;
     const value = new Map();
     for (const r of plan.roads) {
@@ -425,6 +435,16 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
       }
       if (first) return first;
     }
+    // A short street whose both ends are already on built streets closes a gap a player would not leave: without
+    // it the street beside it ends in a cul-de-sac one block from the road it should meet. It opens no new land,
+    // so the land-per-dollar score below would leave it to the very end; buy it first.
+    let closer = null;
+    for (const r of plan.roads) {
+      if (r.built || isLane(r) || r.cost > CLOSER_MAX || !streetEnds.has(r.ka) || !streetEnds.has(r.kb)) continue;
+      if (!closer || r.cost < closer.cost) closer = r;
+    }
+    // A young town buys one only with money to spare; from EARLY_POP on, the city saves up for it before any other street.
+    if (closer && (pop0 >= EARLY_POP || money() >= closer.cost + CLOSER_SPARE)) return closer;
     // Best land per dollar over a run of up to 4 roads starting with r (a street may lead on to streets or lanes,
     // a lane only to lanes), so a street that opens little itself but leads to good land still scores.
     const runScore = (r) => {
@@ -608,7 +628,7 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
       note(`${svc.kind} $${svc.cost}`);
       if (svc.own) for (let j = svc.rec.j; j < svc.rec.j + (svc.rec.d || 1); j++) for (let i = svc.rec.i; i < svc.rec.i + (svc.rec.w || 1); i++) if (world.cellAt(i, j)?.zone) world.setZone(i, j, null, 0);
       const id = world.addBuilding({ ...svc.rec });
-      if (id) { S.built++; mod('buildings')?.flash?.(id); }
+      if (id) { S.built++; builtKinds.add(svc.kind); mod('buildings')?.flash?.(id); }
       setStatus(`Built ${def.label} for ${usd(svc.cost)}`);
       S.focus = { x: svc.x, z: svc.z, r: 130 };
       return PACE.service;
@@ -625,7 +645,8 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     const r = bestRoad();
     if (!r) { finish(); return 0; }
     const opensLand = r.near.some((c) => !served.has(c));
-    if (roadsLeft < plan.roads.length && S.emptyLots > GATE_LOTS && S.waitedGate < GATE_MAX) {
+    const closesGap = !isLane(r) && streetEnds.has(r.ka) && streetEnds.has(r.kb);
+    if (!closesGap && roadsLeft < plan.roads.length && S.emptyLots > GATE_LOTS && S.waitedGate < GATE_MAX) {
       S.waitedGate += PACE.idle;
       setStatus(`Waiting for the new blocks to fill: ${fmt(S.emptyLots)} empty lots`);
       return PACE.idle;
@@ -634,10 +655,14 @@ export function createWatch(ctx, snap, { addBusLine } = {}) {
     const net = sim?.getBudget?.()?.perDay?.net ?? 0;
     if (pop > 5000 && net < -2000 && money() < 100000) { setStatus(`Holding off on new streets until the budget is back in the black (${usd(Math.round(net))} a day)`); return PACE.idle; }
     if (districtTitle(r.district, { x: r.mx, z: r.mz, r: 220 })) return PACE.title;
-    if (money() < r.cost + STREET_RESERVE || !pay(r.cost)) { setStatus(`Saving up for the next ${opensLand ? 'street' : 'road'}: ${usd(money())} of ${usd(r.cost + STREET_RESERVE)}`); return PACE.idle; }
+    // Until the first power plant and water tower stand, keep their price in hand: two big streets bought on day
+    // one can otherwise leave the young town unable to afford power for a whole day.
+    const reserve = STREET_RESERVE + (builtKinds.has('power_plant') ? 0 : STAMP_COST.power_plant) + (builtKinds.has('water_tower') ? 0 : STAMP_COST.water_tower);
+    if (money() < r.cost + reserve || !pay(r.cost)) { setStatus(`Saving up for the next ${opensLand ? 'street' : 'road'}: ${usd(money())} of ${usd(r.cost + reserve)}`); return PACE.idle; }
     note(`${r.kind} $${r.cost} d${r.district} opens ${r.near.filter((c) => !served.has(c)).length}`);
     S.waitedGate = 0;
     r.built = true; roadsLeft--;
+    if (!isLane(r)) { streetEnds.add(r.ka); streetEnds.add(r.kb); }
     addRoad(r);
     for (const c of r.near) served.add(c);
     for (const t of r.blocks) openBlock(t);
