@@ -11,7 +11,7 @@ export const LAYER_DEFS = [
   { id: 'rumble', label: 'rumble', color: '#B39DDB' },
 ];
 
-export const SFX_NAMES = ['click', 'place', 'road', 'bulldoze', 'zone', 'error', 'levelup', 'cash', 'crash', 'stomp', 'roar'];
+export const SFX_NAMES = ['click', 'place', 'road', 'bulldoze', 'zone', 'error', 'levelup', 'cash', 'crash', 'stomp', 'roar', 'boing', 'splat'];
 
 const TC = 0.12; // setTargetAtTime time constant (s) — smooths the 10 Hz updates
 
@@ -422,6 +422,34 @@ export class AudioEngine {
     this._tone(t, out, { type: 'sawtooth', f0: 142, f1: 88, dur: 1.3, peak: 0.22, a: 0.08, curve: 'lin' });
     this._burst(t, out, { dur: 1.1, peak: 0.4, f0: 900, f1: 420, q: 1.4, a: 0.1 });
     this._burst(t, out, { dur: 1.4, peak: 0.35, type: 'lowpass', f0: 260, f1: 90, q: 0.8, a: 0.05 });
+  }
+
+  /** The pancake monster's leap: a springy wobble that rises, and a whoosh. */
+  _sfx_boing(t, out) {
+    const ac = this.ac;
+    const o = ac.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(110, t);
+    o.frequency.exponentialRampToValueAtTime(420, t + 0.5);
+    const lfo = ac.createOscillator(); lfo.frequency.value = 14;
+    const depth = ac.createGain(); depth.gain.setValueAtTime(40, t); depth.gain.exponentialRampToValueAtTime(4, t + 0.6);
+    lfo.connect(depth); depth.connect(o.frequency);
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.32, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
+    o.connect(g); g.connect(out);
+    o.start(t); lfo.start(t); o.stop(t + 0.7); lfo.stop(t + 0.7);
+    this._burst(t + 0.05, out, { dur: 0.6, peak: 0.25, f0: 500, f1: 2400, q: 0.9, a: 0.2 });
+  }
+
+  /** The pancake monster landing flat: a huge wet slap, a deep thud under it and a spray of clatter. */
+  _sfx_splat(t, out) {
+    this._burst(t, out, { dur: 0.18, peak: 0.8, f0: 1200, f1: 300, q: 0.7, a: 0.003 });
+    this._burst(t, out, { dur: 0.9, peak: 0.8, type: 'lowpass', f0: 700, f1: 60, q: 0.6, a: 0.005 });
+    this._tone(t, out, { type: 'triangle', f0: 60, f1: 20, dur: 0.9, peak: 0.7, a: 0.005 });
+    for (let i = 0; i < 12; i++) {
+      const dt = 0.06 + this.rng.range(0, 0.7);
+      this._burst(t + dt, out, { dur: 0.025, peak: 0.2, f0: this.rng.range(1500, 5200), q: 3 });
+    }
   }
 
   _sfx_zone(t, out) {

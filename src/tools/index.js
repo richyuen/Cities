@@ -73,7 +73,7 @@ function toolKindOf(tool) {
   if (tool.startsWith('transit:')) return { group: 'transit', transitKind: tool.slice(8) };
   if (tool === 'bulldoze') return { group: 'bulldoze' };
   if (tool === 'select') return { group: 'select' };
-  if (tool === 'hazard:tornado' || tool === 'hazard:kaiju') return { group: 'hazard' };
+  if (tool === 'hazard:tornado' || tool === 'hazard:kaiju' || tool === 'hazard:pancake') return { group: 'hazard' };
   if (tool === 'hazard:fire' || tool === 'hazard:burglary') return { group: 'hazard' };
   if (tool === 'play:courier') return { group: 'play' };
   return null;
@@ -682,7 +682,7 @@ function updateHoverGhost(hit) {
     const live = hazardOnMap(ctx.modules.get('disasters'));
     const dismiss = !!live && S.tool === `hazard:${live}`;
     applyRect(rectBounds(ctx, hit.i, hit.j, hit.i, hit.j), dismiss ? 'transYellow' : 'transRed');
-    uiApi(ctx)?.setStatus?.(dismiss ? `Click to send the ${live} away` : null);
+    uiApi(ctx)?.setStatus?.(dismiss ? `Click to send the ${live === 'pancake' ? 'pancake monster' : live} away` : null);
     return;
   }
   if (info.group === 'road') {
@@ -948,7 +948,7 @@ function handleFireClick(e) {
   if (audio?.status === 'ok') safeCall(() => audio.api?.play?.('error', hit));
 }
 
-// Tornado and kaiju: one hazard on the map at a time. A click with the live hazard's own tool sends it away; a click
+// Tornado, kaiju and pancake monster: one hazard on the map at a time. A click with the live hazard's own tool sends it away; a click
 // with the other tool swaps it for a new one at the click.
 function handleTornadoClick(e) {
   const ctx = S.ctx;
@@ -976,6 +976,19 @@ function handleKaijuClick(e) {
   if (!id) { fail('The kaiju will not come'); return; }
 }
 
+function handlePancakeClick(e) {
+  const ctx = S.ctx;
+  const hit = screenToHit(ctx, e.clientX, e.clientY);
+  if (!hit) { fail('Click the map to drop the pancake monster', null); return; }
+  const d = ctx.modules.get('disasters');
+  if (d?.status !== 'ok' || typeof d.api.spawnPancake !== 'function') { fail('Disasters unavailable'); return; }
+  const live = hazardOnMap(d);
+  if (live) { safeCall(() => d.api.despawn()); uiApi(ctx)?.setStatus?.(null); }
+  if (live === 'pancake') return;
+  const id = safeCall(() => d.api.spawnPancake({ x: hit.x, z: hit.z }), null);
+  if (!id) { fail('The pancake monster will not come'); return; }
+}
+
 // Play > Courier: start a courier shift where the map was clicked (the courier module takes over from there).
 function handleCourierClick(e) {
   const ctx = S.ctx;
@@ -986,10 +999,10 @@ function handleCourierClick(e) {
   safeCall(() => c.api.start({ x: hit.x, y: hit.y, z: hit.z }));
 }
 
-/** 'tornado' | 'kaiju' | null: the hazard on the map now. */
+/** 'tornado' | 'kaiju' | 'pancake' | null: the hazard on the map now. */
 function hazardOnMap(d) {
   if (d?.status !== 'ok') return null;
-  return safeCall(() => (d.api.getKaiju?.() ? 'kaiju' : d.api.getActive().length ? 'tornado' : null), null);
+  return safeCall(() => (d.api.getKaiju?.() ? 'kaiju' : d.api.getPancake?.() ? 'pancake' : d.api.getActive().length ? 'tornado' : null), null);
 }
 
 function handleBurglaryClick(e) {
@@ -1096,6 +1109,7 @@ function onPointerUp(e) {
       if (S.tool === 'hazard:fire') handleFireClick(e);
       else if (S.tool === 'hazard:tornado') handleTornadoClick(e);
       else if (S.tool === 'hazard:kaiju') handleKaijuClick(e);
+      else if (S.tool === 'hazard:pancake') handlePancakeClick(e);
       else if (S.tool === 'hazard:burglary') handleBurglaryClick(e);
       else if (S.tool === 'play:courier') handleCourierClick(e);
       else if (S.tool?.startsWith('transit:')) handleTransitClick(e);
@@ -1123,7 +1137,7 @@ function onToolSelected(p) {
   if (next === 'transit:stop') ui?.setStatus?.('Bus Stop — click a road to place ($400)');
   else if (next === 'play:courier') ui?.setStatus?.('Courier — click a rooftop or street to start a delivery shift');
   else if (next === 'transit:line') ui?.setStatus?.('Bus Line — click stops in visiting order; Enter or click the first stop to close the loop');
-  else if (prev === 'transit:stop' || prev === 'transit:line' || prev === 'hazard:tornado' || prev === 'hazard:kaiju' || prev === 'play:courier') ui?.setStatus?.(null);
+  else if (prev === 'transit:stop' || prev === 'transit:line' || prev === 'hazard:tornado' || prev === 'hazard:kaiju' || prev === 'hazard:pancake' || prev === 'play:courier') ui?.setStatus?.(null);
 }
 
 function onKeyDown(e) {

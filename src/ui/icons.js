@@ -157,6 +157,14 @@ export const icons = {
     <path d="M4 7.5h11.5l5.5 2.6v3.4H13v3h7.5v2.5l-9 2H7.5L4 17z" fill="${GREEN}" ${O}/>
     <path d="M13 13.5h8l-1.2 1.6-1.3-1.6-1.3 1.6-1.3-1.6-1.3 1.6z" fill="${WHITE}"/>
     <rect x="12.6" y="9.2" width="3" height="2.4" fill="${RED}" stroke="${INK}" stroke-width="1"/>`),
+  // pancake monster: a golden pancake with blueberry eyes, a strawberry nose and a bacon grin, butter on top
+  'hazard:pancake': svg(`<circle cx="12" cy="13" r="9" fill="#E9C07A" ${O}/>
+    <circle cx="12" cy="13" r="7.2" fill="#C7832F"/>
+    <rect x="9.3" y="2.2" width="5.4" height="2.8" rx=".5" fill="${YEL}" ${O}/>
+    <circle cx="9" cy="11" r="1.9" fill="${WHITE}"/><circle cx="15" cy="11" r="1.9" fill="${WHITE}"/>
+    <circle cx="9.2" cy="11.4" r="1" fill="#3F3691"/><circle cx="14.8" cy="11.4" r="1" fill="#3F3691"/>
+    <circle cx="12" cy="14" r="1.1" fill="${RED}"/>
+    <path d="M8.2 16.2q3.8 3 7.6 0" stroke="#7B1C1C" stroke-width="1.6" fill="none" stroke-linecap="round"/>`),
   // funnel cloud: stacked swirl bands narrowing to the ground
   'hazard:tornado': svg(`<path d="M3 4h18l-5.2 3.2H8.2L3 4z" fill="${GREY}" ${O}/>
     <path d="M8.2 7.2h7.6l-3.1 3.1h-4.2l-.3-3.1z" fill="#8d9296" ${O}/>

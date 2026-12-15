@@ -25,6 +25,10 @@ import { createBrickPool } from './bricks.js';
 import { brickify, shedOrder } from './brickify.js';
 import { createKaijuVisuals } from './kaiju.js';
 import { KAIJU_VARIANTS, KAIJU_VARIANT_COUNT } from './kaijuVariants.js';
+import { createPancakeVisuals } from './pancake.js';
+import {
+  P_DISC_R, P_DISC_Y, P_STEP_LEN, P_DROP_SEC, P_CROUCH_SEC, P_JUMP_SEC, P_FLAT_SEC, P_SINK_SEC, pSideOf, pFootPlant,
+} from './pancakeGait.js';
 import {
   K_STEP_LEN, K_TAIL_SEGS, K_RISE_SEC, K_SINK_SEC, K_BREATH_DUR, sideOf, stepPhase, footPlant, tailPoints, mouthPoint, breathT,
 } from './kaijuGait.js';
@@ -88,6 +92,25 @@ const K_MAX_BRICKS = 400;              // per building (a footfall is at most K_
 const K_STOMP_PER_SEC = 3, K_ROAR_PER_SEC = 0.5;   // sound rate limits
 const K_SHOWCASE_PRESTEP = 1500;       // most 1/60 s steps run when the kaiju showcase is staged (25 s)
 
+// Pancake monster (its body and pose numbers live in pancakeGait.js, shared with the rig).
+export const P_SPEED = 5.5;            // m/s on the walk
+const P_TURN_RATE = 1.0;               // rad/s
+const P_FOOT_R = 5;                    // m: a lot within this of a footfall is under the foot
+const P_STOMP_MAX = 3;                 // buildings destroyed per footfall (nearest first)
+const P_TREMOR_R = 16;                 // m: a footfall shakes lots this far out...
+const P_TREMOR_DAMAGE = 0.22;          // ...by this much hidden damage at the foot
+const P_BODY_HALF = P_DISC_R * 0.85;   // m: the standing disc's reach either side of its path...
+const P_BODY_REACH = 3;                // ...and in front of / behind it
+const P_BODY_DAMAGE_PER_SEC = 1.4;     // to buildings taller than the disc's lower rim
+export const P_WALK_SEC = 40;          // walk budget, game seconds (police / fire coverage drain it like the kaiju's)
+const P_JUMP_MIN = 24, P_JUMP_MAX = 60;   // m: how far the leap goes...
+const P_JUMP_FAN = 0.5;                // ...and how far off its heading it may aim (rad)
+export const P_FLOP_R = P_DISC_R - 1;  // m: a lot within this of where it lands is under the disc
+const P_FLOP_MAX = 24;                 // buildings destroyed by the landing (nearest first)
+const P_FLOP_TREMOR_R = P_DISC_R + 22; // m: the landing shakes lots this far out...
+const P_FLOP_TREMOR_DAMAGE = 0.3;      // ...by up to this much hidden damage
+const P_SHOWCASE_PRESTEP = 3600;       // most 1/60 s steps run when the pancake showcase is staged
+
 /** Share of a core building's loose parts gone at damage d. */
 export function SHED_CURVE(d) { return d <= SHED_START ? 0 : Math.pow(Math.min(1, (d - SHED_START) / (DESTROY_AT - SHED_START)), 1.4); }
 
@@ -104,14 +127,16 @@ const S = {
   kaiju: null,             // the live kaiju (see the kaiju block below), or null
   kaijuSeq: 0,             // kaiju raised so far without a named variant: the next one is kaijuSeq % KAIJU_VARIANT_COUNT
   kaijuVis: null, footfalls: 0, breaths: 0, ignited: 0, stompAt: -1e9, roarAt: -1e9,
+  pancake: null,           // the live pancake monster (see its block below), or null
+  pancakeVis: null, flops: 0, splatAt: -1e9, boingAt: -1e9,
 };
 
 function uiApi(ctx) { const m = ctx.modules.get('ui'); return m?.status === 'ok' ? m.api : null; }
 function modApi(id) { const m = S.ctx?.modules.get(id); return m?.status === 'ok' ? m.api : null; }
 function buildingsApi() { const a = modApi('buildings'); return a && typeof a.getParts === 'function' && typeof a.hideParts === 'function' ? a : null; }
 
-/** A hazard (tornado or kaiju) is on the map. */
-function hazardLive() { return S.active.length > 0 || !!S.kaiju; }
+/** A hazard (tornado, kaiju or pancake monster) is on the map. */
+function hazardLive() { return S.active.length > 0 || !!S.kaiju || !!S.pancake; }
 
 function normalize(x, z) { const h = Math.hypot(x, z); return h > 1e-6 ? { x: x / h, z: z / h } : { x: 1, z: 0 }; }
 
@@ -154,7 +179,7 @@ function cleanWeather(w) {
 
 // ---- tornado lifecycle ---------------------------------------------------------------------------------------
 function spawn({ x = 0, z = 0, dirX, dirZ, age = 0, life = LIFE_SEC } = {}) {
-  if (S.active.length >= MAX_ACTIVE || S.kaiju) return null;
+  if (S.active.length >= MAX_ACTIVE || hazardLive()) return null;
   const wind = S.ctx.world.weather?.wind || [1, 0];
   let dir = (dirX !== undefined || dirZ !== undefined)
     ? normalize(dirX || 0, dirZ || 0)
@@ -197,6 +222,7 @@ function clear(why = 'clear') {
   for (const t of [...S.active]) endTornado(t, why);
   S.active.length = 0;
   if (S.kaiju) endKaiju(S.kaiju, why);
+  if (S.pancake) endPancake(S.pancake, why);
   S.pendingCost = 0;
   S.sweepAcc = 0; S.batchAcc = 0;
   if (S.visuals) S.visuals.group.visible = false;
@@ -635,38 +661,41 @@ function steer(k, gdt) {
   k.walked += v;
 }
 
-/** A foot comes down at (fx, fz): the nearest buildings under it are destroyed, the ones around it are shaken. */
-function stomp(k, fx, fz) {
+const KAIJU_STOMP = { footR: K_FOOT_R, bodyR: K_BODY_R, max: K_STOMP_MAX, tremorR: K_TREMOR_R, tremorDamage: K_TREMOR_DAMAGE, cells: K_STOMP_CELLS };
+
+/** A foot comes down at (fx, fz): the nearest buildings under it are destroyed, the ones around it are shaken.
+ * `o`: the walker's numbers (the kaiju's by default; the pancake monster passes its own). */
+function stomp(k, fx, fz, o = KAIJU_STOMP) {
   const world = S.ctx.world;
   const c0 = world.worldToCell(fx, fz);
   const cand = [];
   _seen.clear();
-  for (let j = c0.j - K_STOMP_CELLS; j <= c0.j + K_STOMP_CELLS; j++) for (let i = c0.i - K_STOMP_CELLS; i <= c0.i + K_STOMP_CELLS; i++) {
+  for (let j = c0.j - o.cells; j <= c0.j + o.cells; j++) for (let i = c0.i - o.cells; i <= c0.i + o.cells; i++) {
     const id = world.cellAt(i, j)?.buildingId;
     if (id == null || _seen.has(id)) continue;
     _seen.add(id);
     const b = world.buildings.get(id);
     if (!b) continue;
     const d = lotDist(b, fx, fz);
-    if (d > K_TREMOR_R) continue;
-    cand.push({ b, d, under: d <= K_FOOT_R || lotDist(b, k.x, k.z) <= K_BODY_R });
+    if (d > o.tremorR) continue;
+    cand.push({ b, d, under: d <= o.footR || (o.bodyR > 0 && lotDist(b, k.x, k.z) <= o.bodyR) });
   }
   cand.sort((p, q) => p.d - q.d); // stable: equal distances keep the scan order
   let hits = 0;
   for (const p of cand) {
-    if (p.under && hits < K_STOMP_MAX) {
+    if (p.under && hits < o.max) {
       shedFrom(k, p.b, fx, fz);
       hurt(p.b, 1, 'stomp');
       hits++;
     } else {
-      const q = p.d / K_TREMOR_R;
-      hurt(p.b, K_TREMOR_DAMAGE * (1 - q * q), 'tremor');
+      const q = p.d / o.tremorR;
+      hurt(p.b, o.tremorDamage * (1 - q * q), 'tremor');
     }
   }
   S.footfalls++;
   S.ctx.events.emit('disaster:stomp', { id: k.id, x: fx, z: fz, hits });
   hazardSound('stomp', 'stompAt', K_STOMP_PER_SEC, fx, fz);
-  sweepLooseAt(fx, fz, K_FOOT_R + 5, k.id, { x: fx, z: fz, mode: 'radial' });
+  sweepLooseAt(fx, fz, o.footR + 5, k.id, { x: fx, z: fz, mode: 'radial' });
 }
 
 /** The tail knocks down what it touches. */
@@ -799,6 +828,270 @@ function cleanKaiju(p) {
   return k;
 }
 
+// ---- pancake monster -----------------------------------------------------------------------------------------
+// A giant pancake on legs (pancake.js draws it, pancakeGait.js holds the shared math). It drops into the city
+// from the sky, stomps toward the tallest, densest blocks like the kaiju (a footfall tears down what is under it
+// and shakes what is near), and its standing disc plows through anything taller than its lower rim. When its walk
+// budget is spent (police and fire coverage under it drain it faster, as for the kaiju) it crouches, leaps ahead
+// to the densest spot it can reach, tips onto its back in the air and lands flat: every building under the disc
+// is destroyed at once and the lots round it are shaken. It lies there for P_FLAT_SEC and sinks away; the lots
+// it emptied go to requestRegrowth. Everything it decides integrates game dt and uses counter-keyed rng forks.
+const PAN_STOMP = { footR: P_FOOT_R, bodyR: 0, max: P_STOMP_MAX, tremorR: P_TREMOR_R, tremorDamage: P_TREMOR_DAMAGE, cells: 3 };
+
+function newPancake(id, x, z, heading) {
+  const p = {
+    id, x, z, heading, age: 0, phaseT: 0, life: P_WALK_SEC, walked: 0, steps: 0, phase: 'drop', footL: null, footR: null,
+    target: null, retargetIn: 0, wanderIn: 0, wanderHeading: heading, turns: 0, drain: 1, warned: false, jump: null, jumpT: 0,
+  };
+  setPancakeFeet(p);
+  return p;
+}
+
+function setPancakeFeet(p) {
+  const side = pSideOf(p.steps);
+  const a = pFootPlant(p, side, p.steps), b = pFootPlant(p, -side, p.steps - 1);
+  if (side > 0) { p.footR = a; p.footL = b; } else { p.footL = a; p.footR = b; }
+}
+
+function spawnPancake({ x = 0, z = 0, heading } = {}) {
+  if (hazardLive()) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  const h = Number.isFinite(heading) ? wrapAngle(heading) : (Math.hypot(x, z) > 1 ? Math.atan2(-z, -x) : 0);
+  const p = newPancake(S.nextId++, x, z, h);
+  p.age = P_DROP_SEC * 0.35; // already on its way down: one dropped while the clock is paused must be visible
+  S.pancake = p;
+  S.destroyed = 0; S.footfalls = 0; S.flops = 0;
+  S.ctx.events.emit('disaster:pancake', { id: p.id, x: p.x, z: p.z, heading: p.heading });
+  return p;
+}
+
+/** The one way a pancake monster ends. `why`: 'left' | 'despawn' | 'clear' | 'load' | 'dispose'. */
+function endPancake(p, why) {
+  if (S.pancake === p) S.pancake = null;
+  flushProps();
+  if (S.regrow.length && (why === 'left' || why === 'despawn')) modApi('buildings')?.requestRegrowth?.(S.regrow);
+  S.regrow.length = 0;
+  if (S.pancakeVis) S.pancakeVis.group.visible = false;
+  if (why === 'dispose') return;
+  const n = S.destroyed;
+  if (why === 'left') uiApi(S.ctx)?.notify?.(`\u{1F95E} The pancake monster is gone: ${n} building${n === 1 ? '' : 's'} flattened`, n ? 'warn' : 'info');
+  else if (why === 'despawn') uiApi(S.ctx)?.notify?.(`\u{1F95E} The pancake monster was sent back to the kitchen: ${n} building${n === 1 ? '' : 's'} destroyed`, n ? 'warn' : 'info');
+  S.ctx.events.emit('disaster:ended', { id: p.id, destroyed: S.destroyed, kind: 'pancake' });
+}
+
+function steerPancake(p, gdt) {
+  const world = S.ctx.world, half = mapHalf();
+  p.retargetIn -= gdt;
+  const t = p.target;
+  const gone = !!t && !world.buildings.has(t.id);
+  const arrived = !!t && !gone && Math.hypot(t.x - p.x, t.z - p.z) < K_ARRIVE_R;
+  if (arrived) {
+    const b = world.buildings.get(t.id);
+    shedFrom(p, b, p.x, p.z);
+    hurt(b, 1, 'stomp');
+  }
+  if (p.retargetIn <= 0 || gone || arrived) {
+    p.target = pickTarget(p);
+    if (arrived && p.target && p.target.id === t.id) p.target = null;
+    p.retargetIn = K_RETARGET_SEC;
+  }
+  let want;
+  if (p.target) { want = Math.atan2(p.target.z - p.z, p.target.x - p.x); p.wanderIn = 0; p.wanderHeading = p.heading; }
+  else {
+    p.wanderIn -= gdt;
+    if (p.wanderIn <= 0) {
+      p.wanderHeading = wrapAngle(p.heading + S.rng.fork(`pancake:wander:${p.id}:${p.turns++}`).range(-0.6, 0.6));
+      p.wanderIn = K_WANDER_SEC;
+    }
+    if (half.x - Math.abs(p.x) < K_EDGE_M || half.z - Math.abs(p.z) < K_EDGE_M) p.wanderHeading = Math.atan2(-p.z, -p.x);
+    want = p.wanderHeading;
+  }
+  const err = wrapAngle(want - p.heading);
+  const turn = P_TURN_RATE * gdt;
+  p.heading = wrapAngle(p.heading + Math.max(-turn, Math.min(turn, err)));
+  const v = P_SPEED * Math.max(0.25, Math.cos(err)) * gdt;
+  p.x += Math.cos(p.heading) * v;
+  p.z += Math.sin(p.heading) * v;
+  p.walked += v;
+}
+
+/** The standing disc plows through what is taller than its lower rim: lots near the strip it stands on. */
+function discSweep(p, gdt) {
+  const world = S.ctx.world;
+  const sx = -Math.sin(p.heading), sz = Math.cos(p.heading);   // the disc's span, across the path
+  const reachY = P_DISC_Y - P_DISC_R + 1;
+  _seen.clear();
+  for (let n = -3; n <= 3; n++) {
+    const x = p.x + sx * P_BODY_HALF * (n / 3), z = p.z + sz * P_BODY_HALF * (n / 3);
+    const c0 = world.worldToCell(x, z);
+    for (let j = c0.j - 1; j <= c0.j + 1; j++) for (let i = c0.i - 1; i <= c0.i + 1; i++) {
+      const id = world.cellAt(i, j)?.buildingId;
+      if (id == null || _seen.has(id)) continue;
+      const b = world.buildings.get(id);
+      if (!b || (b.height || 0) < reachY || lotDist(b, x, z) > P_BODY_REACH) continue;
+      _seen.add(id);
+      if (!S.shedding.has(id)) shedFrom(p, b, x, z);
+      hurt(b, P_BODY_DAMAGE_PER_SEC * gdt, 'body');
+    }
+  }
+}
+
+/** Where to leap: the spot ahead within jumping range with the most building under the disc. */
+function pickJump(p) {
+  const world = S.ctx.world;
+  let best = null, bestScore = -1;
+  for (let a = -P_JUMP_FAN; a <= P_JUMP_FAN + 1e-9; a += P_JUMP_FAN / 3) {
+    const h = p.heading + a;
+    for (let d = P_JUMP_MIN; d <= P_JUMP_MAX + 1e-9; d += 6) {
+      const x = p.x + Math.cos(h) * d, z = p.z + Math.sin(h) * d;
+      const c0 = world.worldToCell(x, z);
+      const reach = Math.ceil(P_DISC_R / (world.cellSize || 8)) + 1;
+      let score = 0;
+      _seen.clear();
+      for (let j = c0.j - reach; j <= c0.j + reach; j++) for (let i = c0.i - reach; i <= c0.i + reach; i++) {
+        const id = world.cellAt(i, j)?.buildingId;
+        if (id == null || _seen.has(id)) continue;
+        _seen.add(id);
+        const b = world.buildings.get(id);
+        if (b && lotDist(b, x, z) <= P_FLOP_R) score += 1 + (b.height || 6) / 20;
+      }
+      // a nearer landing wins a tie (stable order: the scan runs centre-out in distance)
+      if (score > bestScore + 1e-9) { bestScore = score; best = { x, z }; }
+    }
+  }
+  return best || { x: p.x + Math.cos(p.heading) * P_JUMP_MIN, z: p.z + Math.sin(p.heading) * P_JUMP_MIN };
+}
+
+/** It lands flat at (x, z): everything under the disc comes down, everything round it is shaken. */
+function flop(p) {
+  const world = S.ctx.world;
+  const x = p.x, z = p.z;
+  const c0 = world.worldToCell(x, z);
+  const cs = world.cellSize || 8;
+  const reach = Math.ceil(P_FLOP_TREMOR_R / cs) + 1;
+  const cand = [];
+  _seen.clear();
+  for (let j = c0.j - reach; j <= c0.j + reach; j++) for (let i = c0.i - reach; i <= c0.i + reach; i++) {
+    const id = world.cellAt(i, j)?.buildingId;
+    if (id == null || _seen.has(id)) continue;
+    _seen.add(id);
+    const b = world.buildings.get(id);
+    if (!b) continue;
+    const d = lotDist(b, x, z);
+    if (d <= P_FLOP_TREMOR_R) cand.push({ b, d });
+  }
+  cand.sort((a, b) => a.d - b.d);
+  let hits = 0;
+  for (const c of cand) {
+    if (c.d <= P_FLOP_R && hits < P_FLOP_MAX) {
+      // thrown out from under the edge of the disc, not from its middle, so the bricks spray outward
+      const cc = centreOf(c.b), r = Math.hypot(cc.x - x, cc.z - z) || 1;
+      const ox = x + (cc.x - x) / r * Math.max(0, r - 6), oz = z + (cc.z - z) / r * Math.max(0, r - 6);
+      shedFrom(p, c.b, ox, oz);
+      hurt(c.b, 1, 'flop');
+      hits++;
+    } else {
+      const q = Math.min(1, Math.max(0, (c.d - P_FLOP_R) / (P_FLOP_TREMOR_R - P_FLOP_R)));
+      hurt(c.b, P_FLOP_TREMOR_DAMAGE * (1 - q * q), 'tremor');
+    }
+  }
+  S.flops++;
+  S.ctx.events.emit('disaster:flop', { id: p.id, x, z, hits });
+  hazardSound('splat', 'splatAt', 100, x, z);
+  sweepLooseAt(x, z, P_DISC_R + 4, p.id, { x, z, mode: 'radial' });
+}
+
+/** Advance the pancake monster by `gdt` game seconds. */
+function stepPancake(gdt) {
+  const p = S.pancake;
+  if (gdt > 0) {
+    p.age += gdt;
+    p.phaseT += gdt;
+    const to = (phase) => { p.phase = phase; p.phaseT = 0; };
+    if (p.phase === 'drop') {
+      if (p.age >= P_DROP_SEC) {
+        to('walk');
+        // lands on both feet
+        stomp(p, p.footL[0], p.footL[1], PAN_STOMP);
+        stomp(p, p.footR[0], p.footR[1], PAN_STOMP);
+      }
+    } else if (p.phase === 'walk') {
+      p.drain = coverageDrain(p);
+      p.life -= gdt * p.drain;
+      if (p.drain > 1 && !p.warned) {
+        p.warned = true;
+        uiApi(S.ctx)?.notify?.('\u{1F692} Police and fire crews are chasing the pancake monster off', 'info');
+      }
+      steerPancake(p, gdt);
+      while (Math.floor(p.walked / P_STEP_LEN) > p.steps) {
+        p.steps++;
+        const side = pSideOf(p.steps), f = pFootPlant(p, side, p.steps);
+        if (side > 0) p.footR = f; else p.footL = f;
+        stomp(p, f[0], f[1], PAN_STOMP);
+      }
+      discSweep(p, gdt);
+      if (p.life <= 0) { p.life = 0; p.target = null; to('crouch'); }
+    } else if (p.phase === 'crouch') {
+      if (p.phaseT >= P_CROUCH_SEC) {
+        const j = pickJump(p);
+        p.jump = { x0: p.x, z0: p.z, x1: j.x, z1: j.z };
+        p.jumpT = 0;
+        to('jump');
+        hazardSound('boing', 'boingAt', 100, p.x, p.z);
+      }
+    } else if (p.phase === 'jump') {
+      p.jumpT = Math.min(1, p.phaseT / P_JUMP_SEC);
+      const e = p.jumpT;
+      p.x = p.jump.x0 + (p.jump.x1 - p.jump.x0) * e;
+      p.z = p.jump.z0 + (p.jump.z1 - p.jump.z0) * e;
+      if (p.jumpT >= 1) { to('flat'); flop(p); }
+    } else if (p.phase === 'flat') {
+      if (p.phaseT >= P_FLAT_SEC) to('sink');
+    } else if (p.phase === 'sink') {
+      if (p.phaseT >= P_SINK_SEC) endPancake(p, 'left');
+    }
+    S.batchAcc += gdt;
+    if (S.batchAcc >= PROP_BATCH_SEC) { S.batchAcc = 0; flushProps(); }
+  }
+  updateShedding();
+}
+
+/** A saved pancake monster, sanitised. Null = none. */
+function cleanPancake(q) {
+  const fin = (v) => typeof v === 'number' && Number.isFinite(v);
+  if (!q || typeof q !== 'object' || ![q.x, q.z, q.heading].every(fin)) return null;
+  const half = mapHalf(), cs = S.ctx.world.cellSize || 8;
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const num = (v, d, lo, hi) => clamp(fin(v) ? v : d, lo, hi);
+  const inX = (v) => clamp(v, -half.x - cs, half.x + cs), inZ = (v) => clamp(v, -half.z - cs, half.z + cs);
+  const id = q.id | 0 || S.nextId;
+  S.nextId = Math.max(S.nextId, id + 1);
+  const p = newPancake(id, inX(q.x), inZ(q.z), wrapAngle(q.heading));
+  p.phase = ['drop', 'walk', 'crouch', 'jump', 'flat', 'sink'].includes(q.phase) ? q.phase : 'walk';
+  const phaseMax = { drop: P_DROP_SEC, walk: 1e6, crouch: P_CROUCH_SEC, jump: P_JUMP_SEC, flat: P_FLAT_SEC, sink: P_SINK_SEC }[p.phase];
+  p.age = num(q.age, 0, 0, 1e6);
+  if (p.phase === 'drop') p.age = Math.min(p.age, P_DROP_SEC);
+  p.phaseT = num(q.phaseT, 0, 0, phaseMax);
+  p.life = num(q.life, P_WALK_SEC, 0, P_WALK_SEC * 4);
+  p.walked = num(q.walked, 0, 0, 1e7);
+  p.steps = Math.floor(p.walked / P_STEP_LEN);
+  p.turns = clamp(q.turns | 0, 0, 1e6);
+  p.warned = q.warned === true;
+  const t = q.target;
+  p.target = t && typeof t === 'object' && fin(t.x) && fin(t.z) && t.id != null ? { id: t.id, x: t.x, z: t.z } : null;
+  const j = q.jump;
+  if (p.phase === 'jump') {
+    if (j && typeof j === 'object' && [j.x0, j.z0, j.x1, j.z1].every(fin)) p.jump = { x0: inX(j.x0), z0: inZ(j.z0), x1: inX(j.x1), z1: inZ(j.z1) };
+    else p.jump = { x0: p.x, z0: p.z, x1: p.x, z1: p.z };
+    p.jumpT = Math.min(1, p.phaseT / P_JUMP_SEC);
+  }
+  setPancakeFeet(p);
+  const foot = (f) => (Array.isArray(f) && f.length === 2 && fin(f[0]) && fin(f[1]) && Math.hypot(f[0] - p.x, f[1] - p.z) <= P_STEP_LEN * 2 ? [f[0], f[1]] : null);
+  const fl = foot(q.footL), fr = foot(q.footR);
+  if (fl && fr) { p.footL = fl; p.footR = fr; }
+  return p;
+}
+
 function funnel() {
   const t = S.active[0];
   if (!t) return null;
@@ -826,28 +1119,42 @@ const api = {
     hazardSound('roar', 'roarAt', K_ROAR_PER_SEC, k.x, k.z);
     return k.id;
   },
+  /** Drop the pancake monster at (x,z), facing `heading` (default: toward the middle of the map). Returns its id,
+   * or null while any hazard is on the map. */
+  spawnPancake(opts = {}) {
+    const p = spawnPancake(opts);
+    if (!p) return null;
+    uiApi(S.ctx)?.notify?.('\u{1F95E} A giant pancake monster is dropping on the city!', 'warn');
+    return p.id;
+  },
+  /** The live pancake monster (a copy: { id, x, z, heading, age, phase, phaseT, life, walked, steps, footL, footR,
+   * jump, jumpT, ... }) or null. */
+  getPancake() { return S.pancake ? JSON.parse(JSON.stringify(S.pancake)) : null; },
   /** The kaiju there are, in the order they rise: [{ id, name }]. */
   kaijuVariants() { return KAIJU_VARIANTS.map((v) => ({ id: v.id, name: v.name })); },
   /** Send the live hazard away now (the player's doing). Unlike clear(), what it already did stands: the damage
    * accrued is still billed, the bricks in the air fall where they will, the emptied lots go to regrowth.
-   * Returns { kind: 'tornado' | 'kaiju', id }, or null when nothing is on the map. */
+   * Returns { kind: 'tornado' | 'kaiju' | 'pancake', id }, or null when nothing is on the map. */
   despawn() {
     const t = S.active[0];
     if (t) { endTornado(t, 'despawn'); return { kind: 'tornado', id: t.id }; }
     const k = S.kaiju;
     if (k) { endKaiju(k, 'despawn'); return { kind: 'kaiju', id: k.id }; }
+    const p = S.pancake;
+    if (p) { endPancake(p, 'despawn'); return { kind: 'pancake', id: p.id }; }
     return null;
   },
   /** Tornadoes only: [{ id, x, z, dirX, dirZ, age, life, strength }] — read-only copies. */
   getActive() { return S.active.map((t) => ({ ...t })); },
   /** The live kaiju (a copy: { id, x, z, heading, age, life, drain, walked, steps, phase, footL, footR, ... }) or null. */
   getKaiju() { return S.kaiju ? JSON.parse(JSON.stringify(S.kaiju)) : null; },
-  /** True while a tornado or a kaiju is on the map. */
+  /** True while a tornado, a kaiju or the pancake monster is on the map. */
   isActive() { return hazardLive(); },
   /** Total damage still un-repaired across the city, 0..1 × buildings (a rough "how bad was it" read). */
   getDamageTotal() { let s = 0; for (const b of S.ctx.world.buildings.values()) s += b.damage || 0; return s; },
   /** Counters for the HUD, tools and checks: { destroyed (this hazard), totalDestroyed, stripped, hiddenParts,
-   * propsTaken, carsTaken, footfalls, breaths, ignited (this kaiju), kaiju: its phase | null,
+   * propsTaken, carsTaken, footfalls, breaths, ignited (this kaiju), kaiju: its phase | null, flops,
+   * pancake: its phase | null,
    * bricks: { live, rubble, fading, spawned, dropped, recycled, spawnHash, ... } }. */
   getStats() {
     let stripped = 0, hiddenParts = 0;
@@ -856,6 +1163,7 @@ const api = {
       destroyed: S.destroyed, totalDestroyed: S.totalDestroyed, stripped, hiddenParts, tracked: S.shedding.size,
       propsTaken: S.propsTaken, carsTaken: S.carsTaken,
       footfalls: S.footfalls, breaths: S.breaths, ignited: S.ignited, kaiju: S.kaiju ? S.kaiju.phase : null, bricks: S.bricks ? S.bricks.stats() : null,
+      flops: S.flops, pancake: S.pancake ? S.pancake.phase : null,
     };
   },
   /** End the hazard now and drop every brick. Stripped buildings stay stripped until their damage repairs. */
@@ -873,6 +1181,12 @@ const api = {
       target: k.target ? { ...k.target } : null, nextBreath: k.nextBreath, breathUntil: k.breathUntil, turns: k.turns, warned: k.warned,
     } : null;
     out.kaijuSeq = S.kaijuSeq;
+    const p = S.pancake;
+    out.pancake = p ? {
+      id: p.id, x: p.x, z: p.z, heading: p.heading, age: p.age, phase: p.phase, phaseT: p.phaseT, life: p.life, walked: p.walked,
+      steps: p.steps, footL: [...p.footL], footR: [...p.footR], target: p.target ? { ...p.target } : null, turns: p.turns, warned: p.warned,
+      jump: p.jump ? { ...p.jump } : null,
+    } : null;
     out.regrow = hazardLive() ? S.regrow.map((c) => ({ i: c.i, j: c.j })) : [];
     return out;
   },
@@ -903,6 +1217,8 @@ const api = {
     // one hazard at a time: a save that holds both keeps the tornado
     if (!S.active.length) S.kaiju = cleanKaiju(patch?.kaiju);
     else if (patch?.kaiju) S.ctx.log('[disasters] save holds a tornado and a kaiju: kaiju dropped');
+    if (!S.active.length && !S.kaiju) S.pancake = cleanPancake(patch?.pancake);
+    else if (patch?.pancake) S.ctx.log('[disasters] save holds another hazard and a pancake monster: pancake dropped');
     // where the order of kaiju had got to; a save without it leaves the session's count alone
     if (Number.isInteger(patch?.kaijuSeq) && patch.kaijuSeq >= 0 && patch.kaijuSeq <= 1e6) S.kaijuSeq = patch.kaijuSeq;
     if (hazardLive()) {
@@ -934,7 +1250,7 @@ const api = {
       for (const id of listed) {
         const b = world.buildings.get(id);
         if (!b || S.shedding.has(id) || (b.damage || 0) < SHED_START) continue;
-        const kj = S.kaiju;
+        const kj = S.kaiju || S.pancake;
         const sh = kj ? buildShed(B, b, kj.id, { x: kj.x, z: kj.z, mode: 'radial' }, K_MAX_BRICKS) : buildShed(B, b, S.active[0]?.id ?? 0);
         if (!sh) continue;
         sh.shown = Math.round(SHED_CURVE(b.damage) * sh.order.length);
@@ -952,6 +1268,10 @@ function syncVisuals(time = 0) {
   const t = S.active[0];
   if (!t) { S.visuals.group.visible = false; }
   else S.visuals.update(t, time, S.ctx.world.getHeight(t.x, t.z));
+  if (S.pancakeVis) {
+    if (!S.pancake) S.pancakeVis.group.visible = false;
+    else S.pancakeVis.update(S.pancake, time, groundAt);
+  }
   if (!S.kaijuVis) return;
   if (!S.kaiju) S.kaijuVis.group.visible = false;
   else S.kaijuVis.update(S.kaiju, time, groundAt);
@@ -959,7 +1279,7 @@ function syncVisuals(time = 0) {
 
 /** Where the presets should look: the live tornado or kaiju, else the district centre (world origin). */
 function focusPoint() {
-  const t = S.active[0] || S.kaiju;
+  const t = S.active[0] || S.kaiju || S.pancake;
   const x = t ? t.x : 0, z = t ? t.z : 0;
   return { x, z, gy: S.ctx?.world ? S.ctx.world.getHeight(x, z) : 0 };
 }
@@ -970,7 +1290,7 @@ export default {
   // district and expects terrain/roads/buildings to render it (full game has them anyway).
   deps: ['simulation', 'terrain', 'roads', 'buildings'],
   order: 65,
-  showcaseVariants: ['default', 'storm', 'kaiju'],
+  showcaseVariants: ['default', 'storm', 'kaiju', 'pancake'],
   // presets frame the live tornado when there is one (critic batches pause the clock, so the funnel stays where
   // the storm variant spawned it); without one they frame the district centre.
   presets: {
@@ -987,6 +1307,12 @@ export default {
       // a front three-quarter view: ahead of it and to its right, so the face and the fire are in the frame
       const h = S.kaiju ? S.kaiju.heading : 0, c = Math.cos(h), s = Math.sin(h);
       return { pos: [f.x + c * 95 - s * 85, f.gy + 42, f.z + s * 95 + c * 85], target: [f.x + c * 12, f.gy + 27, f.z + s * 12], fov: 45 };
+    },
+    'disasters:pancake': () => {
+      const f = focusPoint();
+      // in front of it and a little to one side, high enough to see the face and, once it has landed, the flop
+      const h = S.pancake ? S.pancake.heading : 0, c = Math.cos(h), s = Math.sin(h);
+      return { pos: [f.x + c * 85 - s * 45, f.gy + 55, f.z + s * 85 + c * 45], target: [f.x, f.gy + 20, f.z], fov: 48 };
     },
     'disasters:ground': () => {
       const f = focusPoint();
@@ -1005,6 +1331,9 @@ export default {
     S.kaijuVis = createKaijuVisuals(ctx, S.rng.fork('kaiju'));
     ctx.scene.add(S.kaijuVis.group);
     S.kaiju = null; S.kaijuSeq = 0; S.footfalls = 0; S.breaths = 0; S.ignited = 0;
+    S.pancakeVis = createPancakeVisuals(ctx);
+    ctx.scene.add(S.pancakeVis.group);
+    S.pancake = null; S.flops = 0;
     S.shedding.clear(); S.propQueue.length = 0; S.propTaken.clear(); S.regrow.length = 0;
     S.destroyed = 0; S.totalDestroyed = 0; S.propsTaken = 0; S.carsTaken = 0; S.prevWeather = null; S.stormWeather = null;
     // push the accrued insurance cost on every simulation tick (same one-tick pattern as transit upkeep)
@@ -1023,9 +1352,10 @@ export default {
     const gdt = ctx.clock.paused ? 0 : dt * ctx.clock.timeScale;
     if (S.active.length) stepStorm(gdt);
     else if (S.kaiju) stepKaiju(gdt);
+    else if (S.pancake) stepPancake(gdt);
     else updateShedding(); // a stripped building that levels up is re-stripped; a bulldozed one is forgotten
     S.bricks.update(gdt, funnel(), S.time += dt); // no funnel under a kaiju: its bricks fly ballistically
-    if (hazardLive() || S.visuals.group.visible || S.kaijuVis.group.visible) syncVisuals(S.time);
+    if (hazardLive() || S.visuals.group.visible || S.kaijuVis.group.visible || S.pancakeVis.group.visible) syncVisuals(S.time);
   },
 
   async showcase(ctx, variant = 'default') {
@@ -1073,6 +1403,20 @@ export default {
       }
       syncVisuals(0);
     }
+    if (variant === 'pancake') {
+      // drops on the street west of the district and walks in; stepped in fixed steps until it has landed flat
+      // (at most P_SHOWCASE_PRESTEP of them), its walk budget cut short so the frame has the flop and its bricks
+      const c = ctx.world.cellToWorld(i0 - 3, j0 + 12);
+      S.time = 0;
+      spawnPancake({ x: c.x, z: c.z, heading: 0 });
+      S.pancake.life = 12;
+      for (let n = 0; n < P_SHOWCASE_PRESTEP && S.pancake; n++) {
+        stepPancake(1 / 60);
+        S.bricks.update(1 / 60, null, S.time += 1 / 60);
+        if (S.pancake.phase === 'flat' && S.pancake.phaseT >= 0.5) break;
+      }
+      syncVisuals(0);
+    }
     ctx.log(`[disasters] showcase '${variant}': ${city.buildingIds.length} buildings, ${S.active.length} tornado(es), ${S.kaiju ? `kaiju ${S.kaiju.phase}, ${S.footfalls} footfalls, ` : ''}${S.destroyed} destroyed, ${S.bricks.stats().spawned} bricks`);
   },
 
@@ -1083,6 +1427,7 @@ export default {
     S.shedding.clear();
     if (S.visuals) { S.ctx?.scene.remove(S.visuals.group); S.visuals.dispose(); S.visuals = null; }
     if (S.kaijuVis) { S.ctx?.scene.remove(S.kaijuVis.group); S.kaijuVis.dispose(); S.kaijuVis = null; }
+    if (S.pancakeVis) { S.ctx?.scene.remove(S.pancakeVis.group); S.pancakeVis.dispose(); S.pancakeVis = null; }
     if (S.bricks) { S.ctx?.scene.remove(S.bricks.group); S.bricks.dispose(); S.bricks = null; }
   },
 };
