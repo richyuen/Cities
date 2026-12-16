@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Chunk + material batching: each building contributes a handful of small static geometries tagged by a material
 // key (palette colour name, or one of our own dynamic emissive keys). We bucket by (128-cell chunk, matKey) and
@@ -11,21 +10,86 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // whole module, so a fully studded roof costs one instance per stud and far studs are simply not uploaded.
 const CHUNK_CELLS = 128;
 
-/** Squash `count` vertices from `start` onto the first of them (zero-area triangles: nothing is rasterised, in the
- * colour pass or the shadow pass). `upload` queues just that range for the GPU. */
-function collapseRange(attr, start, count, upload) {
+/** Squash `count` vertices of a packed xyz array from `start` onto the first of them (zero-area triangles: nothing
+ * is rasterised, in the colour pass or the shadow pass). */
+function collapseArray(a, start, count) {
   if (count <= 0) return;
-  const a = attr.array, o = start * 3;
+  const o = start * 3;
   const x = a[o], y = a[o + 1], z = a[o + 2];
   for (let k = 1; k < count; k++) { const q = o + k * 3; a[q] = x; a[q + 1] = y; a[q + 2] = z; }
-  if (upload) { attr.addUpdateRange(o, count * 3); attr.needsUpdate = true; }
+}
+
+/** collapseArray on a drawn attribute; `upload` queues just that range for the GPU. */
+function collapseRange(attr, start, count, upload) {
+  if (count <= 0) return;
+  collapseArray(attr.array, start, count);
+  if (upload) { attr.addUpdateRange(start * 3, count * 3); attr.needsUpdate = true; }
+}
+
+/** Copy one attribute of a generated part into a packed xyz array at vertex `at` (plain or interleaved). */
+function copyXYZ(dst, at, attr) {
+  if (!attr.isInterleavedBufferAttribute && attr.itemSize === 3 && attr.array.length >= attr.count * 3) {
+    dst.set(attr.array.length === attr.count * 3 ? attr.array : attr.array.subarray(0, attr.count * 3), at * 3);
+    return;
+  }
+  for (let v = 0; v < attr.count; v++) { const q = (at + v) * 3; dst[q] = attr.getX(v); dst[q + 1] = attr.getY(v); dst[q + 2] = attr.getZ(v); }
+}
+
+/** Copy a part's normals into a packed array of 4 signed bytes per vertex (x, y, z, pad), normalised to -1..1 by
+ * the GPU. 4 bytes instead of 12: 8-bit normals are exact for the flat faces of boxes and within half a degree on
+ * the rounded edges, which is invisible under the plastic shading. The pad byte keeps every vertex 4-byte aligned. */
+function copyNormals(dst, at, attr) {
+  for (let v = 0; v < attr.count; v++) {
+    const q = (at + v) * 4;
+    dst[q] = Math.round(Math.max(-1, Math.min(1, attr.getX(v))) * 127);
+    dst[q + 1] = Math.round(Math.max(-1, Math.min(1, attr.getY(v))) * 127);
+    dst[q + 2] = Math.round(Math.max(-1, Math.min(1, attr.getZ(v))) * 127);
+  }
+}
+
+/** Pack a building's generated parts ([{ mat, geom, liner? }], each its own BufferGeometry) into two flat arrays
+ * (positions, 3 floats a vertex; normals, 4 bytes a vertex: copyNormals) plus one small record per part. Memory: the full demo city generates ~190,000 parts, and
+ * keeping each as a BufferGeometry (with its uv attribute, which no building material reads) held ~700 MB of
+ * JS heap beside the merged meshes - enough on its own for iPhone Safari to kill the tab while "Generating the
+ * city". Packed, the same parts are ~180 MB of plain arrays. Each part's box is taken here, before any hide()
+ * can squash it. */
+function packParts(parts) {
+  const list = [];
+  let verts = 0;
+  for (const p of parts) {
+    let g = p.geom;
+    if (!g?.attributes?.position) continue;
+    if (g.index) g = g.toNonIndexed(); // the generator emits non-indexed pieces; this is only a guard
+    if (!g.attributes.normal) g.computeVertexNormals();
+    list.push({ p, g });
+    verts += g.attributes.position.count;
+  }
+  const pos = new Float32Array(verts * 3), nrm = new Int8Array(verts * 4), box = new Float32Array(list.length * 6);
+  const out = new Array(list.length);
+  let at = 0;
+  for (let k = 0; k < list.length; k++) {
+    const { p, g } = list[k];
+    const n = g.attributes.position.count;
+    copyXYZ(pos, at, g.attributes.position);
+    copyNormals(nrm, at, g.attributes.normal);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let q = at * 3, e = (at + n) * 3; q < e; q += 3) {
+      const x = pos[q], y = pos[q + 1], z = pos[q + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    box.set([x0, y0, z0, x1, y1, z1], k * 6);
+    out[k] = p.liner ? { mat: p.mat, start: at, count: n, liner: true } : { mat: p.mat, start: at, count: n };
+    at += n;
+  }
+  return { parts: out, pos, nrm, box };
 }
 
 export class BuildingBatcher {
-  // Max raw part-geometries merged in a single mergeGeometries() call while time-slicing a rebuild (see
-  // _stepChunkRebuild). Tuned empirically against the full demo city (~300 buildings, seed 1): keeps every
-  // individual merge call, and so every per-frame flushIncremental() budget check, well clear of a 16ms frame
-  // even for the single most-reused palette colour's bucket in the most densely-built chunk.
+  // Parts copied into a bucket's merged arrays between two deadline checks while time-slicing a rebuild (see
+  // _stepChunkRebuild): small enough that every per-frame flushIncremental() budget check stays well clear of a
+  // 16ms frame even for the single most-reused palette colour's bucket in the most densely-built chunk.
   static SLICE_GEOMS = 48;
   // How long a chunk whose only pending change is the removal of already-hidden buildings waits for its re-merge.
   static LAZY_MS = 4000;
@@ -40,12 +104,12 @@ export class BuildingBatcher {
     this.dirtyChunks = new Set();
     // In-progress incremental rebuild of one chunk, or null. A chunk can contain hundreds of buildings (see
     // CHUNK_CELLS comment above - only 4 chunks total for a 256x256 world), each contributing dozens of
-    // material-tagged parts, so mergeGeometries() across every (chunk, material) bucket in one synchronous pass
+    // material-tagged parts, so merging every (chunk, material) bucket in one synchronous pass
     // was the source of a 500-600ms main-thread stall every ~3s (full-game auto-growth rebuild - see
     // docs/core-requests/environment.md "## 2." perf note). flushIncremental() below processes one bucket's
     // merge at a time and yields back to the caller once a time budget is spent, so the full-game per-frame
     // update() can spread a big chunk's rebuild across many frames instead of paying it all in one.
-    this._rebuild = null; // { key, chunk, entries: [[matKey, { geoms, runs }], ...], idx, seen: Set, cur }
+    this._rebuild = null; // { key, chunk, entries: [[matKey, { parts, runs, verts }], ...], idx, seen: Set, cur }
     this._gen = 0;        // bumped on every set(): tells a caller its part indices went stale (level-up, repair)
     // chunkKey -> time of the last removal of a fully hidden building (see remove()): chunks that only need a
     // re-merge to drop triangles nobody can see. Promoted to dirtyChunks once they have been quiet for LAZY_MS.
@@ -62,11 +126,14 @@ export class BuildingBatcher {
   set(id, i, j, data) {
     const prev = this.buildings.get(id);
     const chunkKey = this.chunkKeyFor(i, j);
-    if (prev) { for (const g of prev.parts) g.geom.dispose(); this._markChunkDirty(prev.chunkKey); }
+    if (prev) this._markChunkDirty(prev.chunkKey);
     // `hidden` = part indices collapsed by hide(); it starts empty for every (re)generated record, so a repaired or
     // levelled-up building is whole again. The previous generation's triangles stay in the drawn mesh until the
     // re-merge; their vertex ranges live on the mesh (userData.byId), so hide(id, 'all') still reaches them.
-    this.buildings.set(id, { ...data, id, chunkKey, gen: ++this._gen, hidden: new Set(), liveStuds: null });
+    // The generated part geometries are packed (packParts) and dropped: rec.parts[k] = { mat, start, count, liner? }
+    // is a vertex range of rec.pos / rec.nrm, and rec.box holds each part's world-space AABB.
+    const packed = packParts(data.parts || []);
+    this.buildings.set(id, { ...data, ...packed, id, chunkKey, gen: ++this._gen, hidden: new Set(), liveStuds: null });
     this.studField?.set(id, data.studs);
     this._markChunkDirty(chunkKey);
   }
@@ -74,7 +141,6 @@ export class BuildingBatcher {
   remove(id) {
     const b = this.buildings.get(id);
     if (!b) return;
-    for (const g of b.parts) g.geom.dispose();
     this.buildings.delete(id);
     this.studField?.remove(id);
     if (b.allHidden) {
@@ -103,9 +169,8 @@ export class BuildingBatcher {
 
   /** Cached pre-collapse AABB of one part (hide() squashes the vertices, so the box is taken first and kept). */
   partBox(rec, idx) {
-    const g = rec.parts[idx].geom;
-    if (!g.boundingBox) g.computeBoundingBox();
-    return g.boundingBox;
+    const b = rec.box, o = idx * 6;
+    return new THREE.Box3(new THREE.Vector3(b[o], b[o + 1], b[o + 2]), new THREE.Vector3(b[o + 3], b[o + 4], b[o + 5]));
   }
 
   /** Instantly stop drawing some parts of a building (`which` = part indices, or 'all') without a re-merge.
@@ -128,8 +193,7 @@ export class BuildingBatcher {
     for (const idx of list) {
       const part = rec.parts[idx];
       if (!part || rec.hidden.has(idx)) continue;
-      this.partBox(rec, idx);
-      collapseRange(part.geom.attributes.position, 0, part.geom.attributes.position.count, false);
+      collapseArray(rec.pos, part.start, part.count);
       rec.hidden.add(idx);
       fresh.push(idx);
       n++;
@@ -205,7 +269,7 @@ export class BuildingBatcher {
     this.dirtyChunks.clear();
   }
 
-  /** Time-sliced rebuild: processes dirty chunks' material buckets one mergeGeometries() call at a time,
+  /** Time-sliced rebuild: processes dirty chunks' material buckets a slice of parts at a time,
    * stopping once `timeBudgetMs` has elapsed and resuming on the next call (tracked via this._rebuild). Call
    * this every frame from update(); it's a no-op once nothing is dirty. */
   flushIncremental(timeBudgetMs = 4) {
@@ -241,11 +305,11 @@ export class BuildingBatcher {
       for (let k = 0; k < b.parts.length; k++) {
         const p = b.parts[k];
         let bucket = buckets.get(p.mat);
-        if (!bucket) { bucket = { geoms: [], runs: [], last: null, verts: 0 }; buckets.set(p.mat, bucket); }
-        // mergeGeometries() concatenates in input order, so this part's vertices are [start, start+count) of the
-        // bucket's merged position attribute (see hide()).
-        const count = p.geom.attributes.position.count;
-        bucket.geoms.push(p.geom);
+        if (!bucket) { bucket = { parts: 0, runs: [], last: null, verts: 0 }; buckets.set(p.mat, bucket); }
+        // The merge copies parts in this order, so this part's vertices are [start, start+count) of the bucket's
+        // merged position attribute (see hide()).
+        const count = p.count;
+        bucket.parts++;
         // One run per (bucket, building): a building's parts of one material are consecutive in the bucket. The
         // ranges are plain numbers (partIdx, start, count triples), so this scan allocates per building, not per part.
         let run = bucket.last;
@@ -271,52 +335,51 @@ export class BuildingBatcher {
     return { key, chunk, entries: [...buckets], idx: 0, seen: new Set(), ready: [] };
   }
 
-  /** Processes a bucket's mergeGeometries() in small slices (the actual expensive work) until `state` is fully
-   * consumed or `deadline` (performance.now()) is reached. Returns true when the chunk is fully rebuilt
-   * (stale meshes removed, studs committed), false if there's more work left for a later call.
+  /** Merges a bucket's parts in small slices (the actual expensive work) until `state` is fully consumed or
+   * `deadline` (performance.now()) is reached. Returns true when the chunk is fully rebuilt (stale meshes removed,
+   * studs committed), false if there's more work left for a later call.
    *
    * A single bucket can itself hold thousands of tiny parts (e.g. every building's window frames sharing one
-   * palette colour across a whole 128-cell chunk), and mergeGeometries() over that many pieces in one call was
-   * still a multi-hundred-ms spike even after limiting rebuilds to one bucket per time-slice - so buckets are
-   * further sliced into SLICE_GEOMS-sized batches, each pre-merged, with a deadline check after every batch.
-   * The per-bucket partial merges are combined with one final mergeGeometries() call once the whole bucket's
-   * batches are done; since that call runs over `ceil(n/SLICE_GEOMS)` already-merged geometries (not the
-   * original n pieces), total work stays O(n) overall rather than the O(n^2) that repeatedly re-merging a
-   * growing accumulator one piece at a time would cause. */
+   * palette colour across a whole 128-cell chunk). The bucket's merged arrays are allocated once at their final
+   * size (its vertex count is known from the scan) and the parts' packed ranges are copied straight in, SLICE_GEOMS
+   * parts at a time with a deadline check after every slice, so a big bucket spreads over several calls and no
+   * intermediate partial merges are allocated. */
   _stepChunkRebuild(state, deadline) {
     const { key, chunk, entries, seen } = state;
     while (state.idx < entries.length) {
       if (!state.cur) {
         const [matKey, bucket] = entries[state.idx];
-        state.cur = { matKey, geoms: bucket.geoms, runs: bucket.runs, verts: bucket.verts, subIdx: 0, partials: [] };
+        state.cur = {
+          matKey, runs: bucket.runs, verts: bucket.verts, parts: bucket.parts,
+          pos: new Float32Array(bucket.verts * 3), nrm: new Int8Array(bucket.verts * 4), run: 0, item: 0,
+        };
       }
       const cur = state.cur;
-      while (cur.subIdx < cur.geoms.length) {
-        const end = Math.min(cur.subIdx + BuildingBatcher.SLICE_GEOMS, cur.geoms.length);
-        const slice = mergeGeometries(cur.geoms.slice(cur.subIdx, end), false);
-        if (slice) cur.partials.push(slice);
-        cur.subIdx = end;
-        if (performance.now() >= deadline) return false; // resume mid-bucket next call
+      let sliced = 0;
+      while (cur.run < cur.runs.length) {
+        const run = cur.runs[cur.run], it = run.items, rec = run.rec;
+        while (cur.item < it.length) {
+          const part = rec.parts[it[cur.item]], at = it[cur.item + 1];
+          cur.pos.set(rec.pos.subarray(part.start * 3, (part.start + part.count) * 3), at * 3);
+          cur.nrm.set(rec.nrm.subarray(part.start * 4, (part.start + part.count) * 4), at * 4);
+          cur.item += 3;
+          if (++sliced >= BuildingBatcher.SLICE_GEOMS) {
+            sliced = 0;
+            if (performance.now() >= deadline) return false; // resume mid-bucket next call
+          }
+        }
+        cur.run++;
+        cur.item = 0;
       }
       seen.add(cur.matKey);
-      let merged;
-      if (cur.partials.length === 0) merged = null;
-      else if (cur.partials.length === 1) merged = cur.partials[0];
-      else {
-        merged = mergeGeometries(cur.partials, false);
-        for (const p of cur.partials) p.dispose();
-      }
-      if (!merged) {
-        // Defensive: should not happen (all generator geometry is normalized to non-indexed), but a bad merge
-        // must never take the whole app down - skip this bucket for this rebuild rather than crash.
-        this.ctx.error?.(`[buildings] mergeGeometries failed for mat="${cur.matKey}" (${cur.geoms.length} pieces) - skipped this rebuild`);
-      } else {
-        // Held back, not drawn yet: every bucket of the chunk is swapped in together once the last one has merged
-        // (_commitChunk). Swapping each bucket as it finished drew a changed building one colour at a time over
-        // 16-60 frames, and in the frames where its dark interior liner was in but its walls were not, a dark box
-        // stood where the building was (very visible at street level in courier mode).
-        state.ready.push({ matKey: cur.matKey, merged, runs: cur.runs, verts: cur.verts });
-      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.BufferAttribute(cur.pos, 3));
+      merged.setAttribute('normal', new THREE.BufferAttribute(cur.nrm, 4, true)); // vec3 in the shader; w is padding
+      // Held back, not drawn yet: every bucket of the chunk is swapped in together once the last one has merged
+      // (_commitChunk). Swapping each bucket as it finished drew a changed building one colour at a time over
+      // 16-60 frames, and in the frames where its dark interior liner was in but its walls were not, a dark box
+      // stood where the building was (very visible at street level in courier mode).
+      state.ready.push({ matKey: cur.matKey, merged, runs: cur.runs, verts: cur.verts });
       state.idx++;
       state.cur = null;
       if (performance.now() >= deadline) return false; // yield; resume at the next bucket next call
@@ -400,7 +463,6 @@ export class BuildingBatcher {
       this.group.remove(chunk.group);
     }
     this.chunks.clear();
-    for (const b of this.buildings.values()) for (const g of b.parts) g.geom.dispose();
     this.buildings.clear();
     this.dirtyChunks.clear();
     this.lazyChunks.clear();

@@ -22,6 +22,18 @@ export const captured = { errors: [], warnings: [] };
 
 function safeJson(a) { try { return JSON.stringify(a); } catch { return String(a); } }
 
+/** Phones and tablets get a smaller memory budget: iPhone Safari closes a tab that holds much over a gigabyte
+ * (page and graphics memory together), which the full city with desktop-sized shadow maps reached. iPadOS Safari
+ * reports a Mac, so a Mac with a multi-touch screen counts as an iPad. `?lowmem=1` / `?lowmem=0` overrides. */
+function detectLowMemory(params) {
+  const forced = params.get('lowmem');
+  if (forced === '1' || forced === '0') return forced === '1';
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const ua = nav.userAgent || '';
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+  return /Mac/.test(nav.platform || ua) && (nav.maxTouchPoints || 0) > 1;
+}
+
 export async function createContext({ container, dom, params }) {
   const seed = Number(params.get('seed') || 1) || 1;
   const events = new EventBus(console);
@@ -44,6 +56,7 @@ export async function createContext({ container, dom, params }) {
     camera: cam.camera, controls: cam.controls, cameraPresets: cam.presets, cameraApi: cam,
     assets, materials, modules: new Map(), dom, container, params,
     showcase: showcase || null,
+    lowMemory: detectLowMemory(params), // phones and tablets: modules pick smaller buffers (see detectLowMemory)
     paused: false,
     stats: { fps: 0, frameMs: 0, drawCalls: 0, triangles: 0 },
     frameStats,

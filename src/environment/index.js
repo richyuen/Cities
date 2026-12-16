@@ -32,6 +32,9 @@ const SUN_INTENSITY = 4.2;
 const MOON_INTENSITY = 0.30;
 const MIN_LIGHT_ELEV = 2.5;     // shadow projection floor (degrees); shading colour/intensity still follow the true disc
 const SHADOW_MAP_NEAR = 2048, SHADOW_MAP_FAR = 4096;
+// Phones and tablets (ctx.lowMemory) get half-size maps: the three cascades drop from ~200 MB of graphics memory to
+// ~60 MB, and the canvas they are seen on is only ~600 px wide. Part of the iPhone Safari loading crash fix.
+const SHADOW_MAP_NEAR_LOWMEM = 1024, SHADOW_MAP_FAR_LOWMEM = 2048;
 
 // colour ramps keyed by sun elevation in degrees (linear RGB)
 const SUN_RAMP = [[-6, [1.0, 0.30, 0.08]], [0, [1.0, 0.42, 0.14]], [4, [1.0, 0.56, 0.25]], [10, [1.0, 0.72, 0.45]], [20, [1.0, 0.88, 0.72]], [35, [1.0, 0.96, 0.88]], [90, [1.0, 0.99, 0.96]]];
@@ -380,13 +383,14 @@ export default {
         S.csm = new CSM({
           camera: ctx.camera, parent: S.group, cascades: 3, maxFar: 1600, mode: 'custom',
           customSplitsCallback: (n, near, far, target) => { for (const b of S.breaks) target.push(b); },
-          shadowMapSize: SHADOW_MAP_NEAR, shadowBias: -0.00004, lightDirection: new THREE.Vector3(0, -1, 0).normalize(),
+          shadowMapSize: ctx.lowMemory ? SHADOW_MAP_NEAR_LOWMEM : SHADOW_MAP_NEAR, shadowBias: -0.00004, lightDirection: new THREE.Vector3(0, -1, 0).normalize(),
           lightIntensity: 3, lightNear: 1, lightFar: 3600, lightMargin: 360,
         });
         S.csm.fade = true;
         S.csm.lights.forEach((l, i) => { l.name = `sun-cascade-${i}`; });
         // far cascade gets a bigger map so building shadows stay attached at the overview camera
-        S.csm.lights[2].shadow.mapSize.set(SHADOW_MAP_FAR, SHADOW_MAP_FAR);
+        const far = ctx.lowMemory ? SHADOW_MAP_FAR_LOWMEM : SHADOW_MAP_FAR;
+        S.csm.lights[2].shadow.mapSize.set(far, far);
         S.csm.updateFrustums();
         setCsmShadowParams();
       } catch (e) {
@@ -400,7 +404,8 @@ export default {
       S.sun = new THREE.DirectionalLight(0xffffff, 3);
       S.sun.name = 'sun';
       S.sun.castShadow = true;
-      S.sun.shadow.mapSize.set(4096, 4096);
+      const size = ctx.lowMemory ? SHADOW_MAP_FAR_LOWMEM : 4096;
+      S.sun.shadow.mapSize.set(size, size);
       S.sun.shadow.camera.near = 1; S.sun.shadow.camera.far = 2500;
       S.sun.shadow.bias = -0.0002; S.sun.shadow.normalBias = 0.08; S.sun.shadow.radius = 2;
       S.group.add(S.sun, S.sun.target);
@@ -483,7 +488,7 @@ export default {
       S.csm.update();
     } else if (S.sun) {
       const t = ctx.controls.target;
-      const size = 420, texel = (2 * size) / 4096;
+      const size = 420, texel = (2 * size) / S.sun.shadow.mapSize.x;
       const sc = S.sun.shadow.camera;
       sc.left = -size; sc.right = size; sc.top = size; sc.bottom = -size; sc.updateProjectionMatrix();
       const tx = Math.round(t.x / texel) * texel, tz = Math.round(t.z / texel) * texel;
