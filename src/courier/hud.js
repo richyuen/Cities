@@ -48,6 +48,27 @@ body.cc-active .lc-show-ui { display: none !important; }
   background: rgba(255,255,255,.14); color: #fff; box-shadow: 0 3px 0 rgba(0,0,0,.3); }
 .cc-card button.primary { background: var(--lc-yellow, #F7C948); color: #1a1e25; }
 .cc-card button:hover { filter: brightness(1.1); }
+/* touch controls (phones, tablets) */
+.cc-touch { display: none; }
+.cc-root.touch .cc-touch { display: block; }
+.cc-root.touch .cc-keys { bottom: auto; top: calc(86px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); text-align: center; white-space: normal; width: max-content; max-width: calc(100% - 32px); font-size: 12px; }
+.cc-root.touch .cc-panel { top: calc(8px + env(safe-area-inset-top, 0px)); gap: 12px; padding: 6px 14px; }
+.cc-root.touch .cc-stat b { font-size: 20px; } .cc-root.touch .cc-clock b { font-size: 26px; }
+.cc-btn { position: absolute; pointer-events: auto; display: grid; place-items: center; border-radius: 50%; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: rgba(24, 28, 36, 0.62); border: 2px solid rgba(255, 255, 255, 0.28); color: #fff; font: 800 13px/1 var(--lc-display, system-ui); text-shadow: 0 1px 0 #000;
+  -webkit-tap-highlight-color: transparent; }
+.cc-btn.down { background: rgba(247, 201, 72, 0.85); color: #1a1e25; text-shadow: none; border-color: #fff; }
+.cc-btn.swing { width: 92px; height: 92px; right: calc(22px + env(safe-area-inset-right, 0px)); bottom: calc(34px + env(safe-area-inset-bottom, 0px)); font-size: 15px; }
+.cc-btn.jump { width: 72px; height: 72px; right: calc(126px + env(safe-area-inset-right, 0px)); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); }
+.cc-btn.reel { width: 60px; height: 60px; right: calc(40px + env(safe-area-inset-right, 0px)); bottom: calc(140px + env(safe-area-inset-bottom, 0px)); font-size: 12px; }
+.cc-btn.roof { width: 52px; height: 52px; right: calc(124px + env(safe-area-inset-right, 0px)); bottom: calc(112px + env(safe-area-inset-bottom, 0px)); font-size: 11px; }
+.cc-btn.pause { width: 48px; height: 48px; left: calc(14px + env(safe-area-inset-left, 0px)); top: calc(10px + env(safe-area-inset-top, 0px)); border-radius: 12px; font-size: 18px; letter-spacing: -2px; }
+.cc-stick { position: absolute; left: 0; top: 0; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; display: none;
+  background: rgba(24, 28, 36, 0.35); border: 2px solid rgba(255, 255, 255, 0.3); }
+.cc-stick i { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); }
+.cc-stick-hint { position: absolute; left: calc(26px + env(safe-area-inset-left, 0px)); bottom: calc(30px + env(safe-area-inset-bottom, 0px)); width: 110px; height: 110px; border-radius: 50%;
+  border: 2px dashed rgba(255, 255, 255, 0.28); display: grid; place-items: center; font: 800 12px/1.2 system-ui; text-align: center; color: rgba(255,255,255,0.7); }
+.cc-root.sticking .cc-stick-hint { display: none; }
 `;
 
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
@@ -78,7 +99,15 @@ export class CourierHud {
     ].map(([k, v]) => `<div><kbd>${k}</kbd>${v}</div>`).join(''));
     this.card = el('div', 'cc-card');
     this.card.hidden = true;
-    this.root.append(this.panel, this.cross, this.mark, this.toastEl, this.keys, this.card);
+    // touch controls: shown only on touch screens (setTouch); courier/index.js reads presses by their data-cc name
+    this.touch = el('div', 'cc-touch');
+    const btn = (name, label) => { const b = el('div', `cc-btn ${name}`, label); b.dataset.cc = name; return b; };
+    this.stick = el('div', 'cc-stick', '<i></i>');
+    this.touch.append(el('div', 'cc-stick-hint', 'Run<br>here'), this.stick,
+      btn('swing', 'Swing'), btn('jump', 'Jump'), btn('reel', 'Reel'), btn('roof', 'Roof'), btn('pause', '| |'));
+    this.keysTouch = el('div', 'cc-keys', 'Left thumb runs &middot; drag on the right to look &middot; hold Swing while aiming at a roof edge');
+    this.keysDesk = this.keys;
+    this.root.append(this.panel, this.cross, this.mark, this.toastEl, this.touch, this.keys, this.card);
     document.body.append(this.root);
     this._toastT = 0;
     this._keysT = 0;
@@ -88,6 +117,22 @@ export class CourierHud {
     this.root.hidden = !on;
     document.body.classList.toggle('cc-active', !!on);
     if (on) { this.keys.classList.remove('fade'); this._keysT = 9; }
+  }
+
+  /** Touch screens: show the joystick and buttons and the touch help line in place of the key list. */
+  setTouch(on) {
+    this.root.classList.toggle('touch', !!on);
+    const want = on ? this.keysTouch : this.keysDesk;
+    if (this.keys !== want) { this.keys.replaceWith(want); this.keys = want; }
+  }
+
+  /** Joystick at client (x, y) with the knob pushed (dx, dy) px, or null to hide it. */
+  setStick(x, y, dx = 0, dy = 0) {
+    if (x == null) { this.stick.style.display = 'none'; this.root.classList.remove('sticking'); return; }
+    this.stick.style.display = 'block';
+    this.root.classList.add('sticking');
+    this.stick.style.transform = `translate(${x}px, ${y}px)`;
+    this.stick.firstChild.style.transform = `translate(${dx}px, ${dy}px)`;
   }
 
   contains(node) { return !!node && this.card.contains(node); }

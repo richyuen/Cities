@@ -13,6 +13,7 @@ import { createCourierFigure, poseCourier, createBeacon, createGrappleFx } from 
 import { CourierHud } from './hud.js';
 import { CourierSfx } from './sfx.js';
 
+const LOOK_TOUCH = 0.0062, STICK_R = 56; // touch: radians of look per pixel of drag; joystick throw in px
 const LOOK_SENS = 0.0024, PITCH_MIN = -0.55, PITCH_MAX = 1.25;
 const CAM_DIST = 5.2, CAM_MIN = 2.6, CAM_MAX = 9;
 const MOVE_KEYS = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
@@ -186,9 +187,67 @@ function onKeyUp(e) {
   if (e.code === 'KeyE') S.grappleKey = false;
 }
 
+// ---- touch: a joystick wherever the left thumb lands, look by dragging on the right, buttons for the rest ----
+
+function touchButton(name, down) {
+  if (name === 'pause') { if (down && !S.paused) pause(false); return; }
+  if (S.paused) return;
+  if (name === 'jump' && down) S.input.jumpPressed = true;
+  if (name === 'swing') { S.grappleTouch = down; if (down) S.input.grapplePressed = true; }
+  if (name === 'reel') S.reelTouch = down;
+  if (name === 'roof' && down) respawn('Back to the last roof');
+}
+
+function onTouch(e) {
+  const t = S.touchState, id = e.pointerId;
+  if (e.type === 'pointerdown') {
+    const btn = e.target?.closest?.('[data-cc]');
+    if (btn) { t.buttons.set(id, btn.dataset.cc); btn.classList.add('down'); touchButton(btn.dataset.cc, true); return; }
+    if (S.paused) return;
+    if (e.clientX < window.innerWidth * 0.45 && t.stick == null) { t.stick = id; t.sx = e.clientX; t.sy = e.clientY; S.stickX = S.stickY = 0; S.hud.setStick(e.clientX, e.clientY, 0, 0); }
+    else if (t.look == null) { t.look = id; t.lx = e.clientX; t.ly = e.clientY; }
+    return;
+  }
+  if (e.type === 'pointermove') {
+    if (id === t.stick) {
+      let dx = e.clientX - t.sx, dy = e.clientY - t.sy;
+      const d = Math.hypot(dx, dy);
+      if (d > STICK_R) { dx *= STICK_R / d; dy *= STICK_R / d; }
+      S.stickX = dx / STICK_R; S.stickY = -dy / STICK_R;
+      S.hud.setStick(t.sx, t.sy, dx, dy);
+    } else if (id === t.look && !S.paused) {
+      S.yaw -= (e.clientX - t.lx) * LOOK_TOUCH;
+      S.pitch = THREE.MathUtils.clamp(S.pitch + (e.clientY - t.ly) * LOOK_TOUCH, PITCH_MIN, PITCH_MAX);
+      t.lx = e.clientX; t.ly = e.clientY;
+    }
+    return;
+  }
+  if (e.type === 'pointerup' || e.type === 'pointercancel') {
+    const name = t.buttons.get(id);
+    if (name) { t.buttons.delete(id); S.hud.root.querySelector(`[data-cc="${name}"]`)?.classList.remove('down'); touchButton(name, false); }
+    if (id === t.stick) { t.stick = null; S.stickX = S.stickY = 0; S.hud.setStick(null); }
+    if (id === t.look) t.look = null;
+  }
+}
+
+function clearTouch() {
+  if (!S) return;
+  S.touchState = { stick: null, look: null, buttons: new Map() };
+  S.stickX = S.stickY = 0;
+  S.grappleTouch = S.reelTouch = false;
+  S.hud?.setStick(null);
+  for (const b of S.hud?.root.querySelectorAll('[data-cc].down') || []) b.classList.remove('down');
+}
+
 function onPointer(e) {
   if (!S?.active) return;
   if (S.hud.contains(e.target)) return; // the pause / results card's buttons
+  if (e.pointerType === 'touch' && S.touch) {
+    e.stopImmediatePropagation();
+    if (e.cancelable && e.type !== 'pointerdown') e.preventDefault();
+    if (e.type === 'pointerdown' || e.type === 'pointermove' || e.type === 'pointerup' || e.type === 'pointercancel') onTouch(e);
+    return;
+  }
   e.stopImmediatePropagation();
   if (e.type === 'contextmenu' || e.type === 'wheel') e.preventDefault();
   if (e.type === 'wheel') { S.camDistWant = THREE.MathUtils.clamp(S.camDistWant + Math.sign(e.deltaY) * 0.6, CAM_MIN, CAM_MAX); return; }
@@ -215,17 +274,18 @@ function onLockChange() {
   if (!S.paused) pause(false);
 }
 
-function onBlur() { if (S?.active) { S.keys.clear(); S.grappleKey = S.grappleMouse = false; } }
+function onBlur() { if (S?.active) { S.keys.clear(); S.grappleKey = S.grappleMouse = false; clearTouch(); } }
 
 function pause(results, card) {
   S.paused = true;
   S.resultsUp = !!results;
   S.keys.clear();
   S.grappleKey = S.grappleMouse = false;
+  clearTouch();
   if (locked()) document.exitPointerLock();
   S.hud.setCard(card || {
     title: 'Paused',
-    lines: ['Esc again leaves courier mode.'],
+    lines: [S.touch ? 'Your shift waits here.' : 'Esc again leaves courier mode.'],
     buttons: [['Resume', () => { requestLock(); resume(); }, true], ['Leave courier mode', () => api.stop()]],
   });
 }
@@ -252,12 +312,13 @@ const _ropeFrom = new THREE.Vector3(), _ropeTo = new THREE.Vector3();
 function buildInput() {
   let f = 0, r = 0;
   for (const code of S.keys) { const m = MOVE_KEYS[code]; if (m) { r += m[0]; f += m[1]; } }
+  r += S.stickX || 0; f += S.stickY || 0; // touch joystick (0 without one)
   const sy = Math.sin(S.yaw), cy = Math.cos(S.yaw);
   const inp = S.input;
   inp.moveX = sy * f - cy * r;
   inp.moveZ = cy * f + sy * r;
-  inp.grappleHeld = S.grappleKey || S.grappleMouse;
-  inp.reel = S.keys.has('ShiftLeft') || S.keys.has('ShiftRight');   // reel the line in instead of swinging
+  inp.grappleHeld = S.grappleKey || S.grappleMouse || !!S.grappleTouch;
+  inp.reel = S.keys.has('ShiftLeft') || S.keys.has('ShiftRight') || !!S.reelTouch;   // reel the line in instead of swinging
   inp.aimOrigin.x = S.ctx.camera.position.x; inp.aimOrigin.y = S.ctx.camera.position.y; inp.aimOrigin.z = S.ctx.camera.position.z;
   inp.aimDir.x = _dir.x; inp.aimDir.y = _dir.y; inp.aimDir.z = _dir.z;
   return inp;
@@ -390,6 +451,9 @@ const api = {
     if (!S || S.active) return false;
     const ctx = S.ctx;
     S.free = !!opts.free;
+    // touch screens: on-screen joystick and buttons, no pointer lock (opts.touch overrides the device check)
+    S.touch = opts.touch ?? !!ctx.touch;
+    if (S.touch) S.free = true;
     // Only refuse where the mouse cannot be captured at all (phones, tablets). Media queries such as
     // (any-pointer: fine) misreport some desktops, so they are not used here.
     if (!S.free && typeof canvas().requestPointerLock !== 'function') {
@@ -426,6 +490,8 @@ const api = {
     S.active = true;
     S.paused = false;
     S.resultsUp = false;
+    clearTouch();
+    S.hud.setTouch(S.touch);
     S.hud.show(true);
     S.hud.setCard(null);
     S.sfx.start();
@@ -448,6 +514,7 @@ const api = {
     S.group.visible = false;
     S.beacon.show(null);
     S.hud.setCard(null);
+    clearTouch();
     S.hud.show(false);
     S.sfx.stop();
     cam.position.copy(sv.pos); cam.quaternion.copy(sv.quat);

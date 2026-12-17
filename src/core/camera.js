@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
+import { attachTouchCamera } from './touchcam.js';
 import { civicSubjects, streetCandidates, towerCluster, sunAzimuth, buildingDiag, segmentBlocked, DEG } from './composition.js';
 
 export class CameraPresets {
@@ -199,11 +200,13 @@ export function createCamera(renderer, world, events, clock) {
   controls.keys = { LEFT: 'KeyA', UP: 'KeyW', RIGHT: 'KeyD', BOTTOM: 'KeyS' };
   controls.listenToKeyEvents(window);
   controls.keyPanSpeed = 40;
+  const touch = attachTouchCamera(camera, controls, el); // fingers: drag, pinch, twist, tilt (see touchcam.js)
 
   const presets = new CameraPresets(world, clock);
   const _last = new THREE.Vector3();
 
   const api = {
+    touch,
     camera, controls, presets,
     apply(nameOrObj) {
       const p = typeof nameOrObj === 'string' ? presets.get(nameOrObj) : nameOrObj;

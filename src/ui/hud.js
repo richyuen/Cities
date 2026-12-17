@@ -20,6 +20,7 @@ const setClass = (el, cls, on) => { if (el._c?.[cls] !== on) { (el._c ||= {})[cl
 const fmtInt = (v) => Math.round(Math.abs(v)).toLocaleString('en-US');
 export const fmtMoney = (v) => (v < 0 ? '-$' : '$') + fmtInt(v);
 const pad2 = (n) => (n < 10 ? '0' : '') + n;
+const mousey = (e) => e?.pointerType !== 'touch'; // hover tooltips are for mice: a finger "hovers" only while it taps
 
 export const TOOL_GROUPS = [
   { label: 'Roads', tools: [['road:street', 'Street'], ['road:avenue', 'Avenue'], ['road:highway', 'Highway'], ['road:path', 'Path']],
@@ -31,6 +32,10 @@ export const TOOL_GROUPS = [
   { label: 'Tools', tools: [['bulldoze', 'Bulldoze', 'B'], ['select', 'Inspect', 'I']] },
   { label: 'Hazards', tools: [['hazard:fire', 'Start Fire'], ['hazard:tornado', 'Tornado'], ['hazard:kaiju', 'Kaiju'], ['hazard:pancake', 'Pancake'], ['hazard:burglary', 'Start Burglary']] },
 ];
+// compact (touch) layout: one button per group in the bottom bar opens that group's tools in a tray above it
+const GROUP_ICON = { Roads: 'road:street', Zones: 'zone:r', Parks: 'park', Utilities: 'utility:power', Transit: 'transit:stop', Tools: 'bulldoze', Hazards: 'hazard:fire', Play: 'play:courier' };
+const TOUCH_HELP = [['1 finger', 'Pan the map; build with a tool'], ['2 fingers', 'Pinch to zoom, twist to turn'], ['2 up/down', 'Tilt the view'],
+  ['Tap', 'Pick a group below, then a tool; tap a lit tool to put it down']];
 const DANGER = new Set(['bulldoze', 'zone:none', 'hazard:fire', 'hazard:tornado', 'hazard:kaiju', 'hazard:pancake', 'hazard:burglary']);
 const MAX_TOASTS_VISIBLE = 3, MAX_TOASTS_KEPT = 8;
 const WEATHER_LABEL = { clear: 'Clear', cloudy: 'Cloudy', rain: 'Rain', fog: 'Fog' };
@@ -114,6 +119,9 @@ export class Hud {
     this.slider.addEventListener('change', () => { this.sliderDragging = false; });
     this.slider.addEventListener('pointerup', () => { this.sliderDragging = false; });
     this.gear = h('button', { class: 'lc-gear', html: icons.gear, title: 'Settings', onclick: () => this.toggleSettings() });
+    // compact layout only: the pause menu (Esc on a keyboard) needs a button on a touch screen
+    this.menuBtn = h('button', { class: 'lc-gear lc-menu-btn', html: icons.menu, title: 'Menu', onclick: () => { this.toggleSettings(false); this.on.menu?.(); } });
+    this.todEl = h('div', { class: 'lc-tod' }, h('div', { html: icons.moon }), this.slider, h('div', { html: icons.sun }));
     root.append(h('div', { class: 'lc-panel lc-top-right' },
       h('div', { class: 'lc-studs' }),
       h('div', { class: 'lc-weather' }, this.weatherIco, this.weatherTxt),
@@ -121,9 +129,10 @@ export class Hud {
       h('div', { class: 'lc-clock' }, this.dayEl, this.timeEl),
       h('div', { class: 'lc-divider' }),
       speed,
-      h('div', { class: 'lc-tod' }, h('div', { html: icons.moon }), this.slider, h('div', { html: icons.sun })),
+      this.todEl,
       h('div', { class: 'lc-divider' }),
-      this.gear));
+      this.gear, this.menuBtn));
+    this.topRight = root.lastChild;
 
     // ---- settings popover ----
     const seg = h('div', { class: 'lc-seg' });
@@ -135,13 +144,18 @@ export class Hud {
     this.hudSwitch = h('button', { class: 'lc-switch on', title: 'Toggle HUD', onclick: () => this.on.toggleUi() });
     const keys = h('div', { class: 'lc-keys' });
     for (const [k, d] of KEYS) keys.append(h('span', { class: 'lc-key' }, k), h('span', {}, d));
+    const touchKeys = h('div', { class: 'lc-keys lc-touch-help' });
+    for (const [k, d] of TOUCH_HELP) touchKeys.append(h('span', { class: 'lc-key' }, k), h('span', {}, d));
+    this.todRow = h('div', { class: 'lc-row lc-tod-row' }, h('span', {}, 'Time of day')); // the slider moves here in the compact layout
     this.settings = h('div', { class: 'lc-panel lc-settings' },
       h('div', { class: 'lc-caret' }),
       h('h3', {}, 'Settings'),
       h('div', { class: 'lc-row' }, h('span', {}, 'Quality'), seg),
       h('div', { class: 'lc-row' }, h('span', {}, 'Show studs'), this.studSwitch),
       h('div', { class: 'lc-row' }, h('span', {}, 'Show HUD'), this.hudSwitch),
-      h('h3', {}, 'Keyboard'), keys);
+      this.todRow,
+      h('h3', { class: 'lc-touch-help' }, 'Touch'), touchKeys,
+      h('h3', { class: 'lc-keys-head' }, 'Keyboard'), keys);
     root.append(this.settings);
 
     // ---- toasts / info / tooltip / status ----
@@ -214,7 +228,7 @@ export class Hud {
       for (const [tool, label, key] of g.tools) {
         const b = h('button', { class: `lc-tool${DANGER.has(tool) ? ' danger' : ''}`, html: icons[tool], 'data-tool': tool,
           onclick: () => this.on.tool(tool),
-          onpointerenter: () => this.setTooltip(label, { anchor: b, key }),
+          onpointerenter: (e) => mousey(e) && this.setTooltip(label, { anchor: b, key }),
           onpointerleave: () => { if (this._tip.mode === 'anchor') this.setTooltip(null); } });
         b.append(h('span', {}, label));
         this.toolBtns.set(tool, b);
@@ -225,15 +239,16 @@ export class Hud {
         const [tid, label, title] = g.toggle;
         const b = h('button', { class: 'lc-tool lc-tool-toggle', html: icons.oneway, 'data-tool': tid, title,
           onclick: () => this.on.oneway(!this.oneWay),
-          onpointerenter: () => this.setTooltip(label, { anchor: b, key: 'O' }),
+          onpointerenter: (e) => mousey(e) && this.setTooltip(label, { anchor: b, key: 'O' }),
           onpointerleave: () => { if (this._tip.mode === 'anchor') this.setTooltip(null); } });
         b.append(h('span', {}, label));
         this.oneWayBtn = b;
         btns.append(b);
       }
-      bar.append(h('div', { class: 'lc-group' }, h('div', { class: 'lc-group-lbl' }, g.label), btns));
+      bar.append(h('div', { class: 'lc-group', 'data-group': g.label }, h('div', { class: 'lc-group-lbl' }, g.label), btns));
     });
     root.append(bar);
+    this.toolbar = bar;
 
     // ---- minimap ----
     this.minimapCanvas = h('canvas', { width: '388', height: '388', title: 'Click to move the camera' });
@@ -242,12 +257,12 @@ export class Hud {
       legend.append(h('span', {}, h('i', { class: cls, style: `background:${c}` }), lbl));
     }
     root.append(h('div', { class: 'lc-panel lc-minimap' }, h('div', { class: 'lc-studs' }), this.minimapCanvas,
-      h('div', { class: 'lc-minimap-foot' }, this.minimapFoot = h('span', {}, 'Map'), h('span', {}, 'Click to move')), legend));
+      h('div', { class: 'lc-minimap-foot' }, this.minimapFoot = h('span', {}, 'Map'), this.minimapHint = h('span', {}, 'Click to move')), legend));
 
     // ---- play: courier mode, in its own small panel stacked above the minimap (the toolbar has no room left) ----
     const playBtn = h('button', { class: 'lc-tool', html: icons['play:courier'], 'data-tool': 'play:courier',
       onclick: () => this.on.tool('play:courier'),
-      onpointerenter: () => this.setTooltip('Courier: click the city to start a delivery run', { anchor: playBtn }),
+      onpointerenter: (e) => mousey(e) && this.setTooltip('Courier: click the city to start a delivery run', { anchor: playBtn }),
       onpointerleave: () => { if (this._tip.mode === 'anchor') this.setTooltip(null); } });
     playBtn.append(h('span', {}, 'Courier'));
     this.toolBtns.set('play:courier', playBtn);
@@ -259,8 +274,82 @@ export class Hud {
     placePlay();
     if (minimapEl && typeof ResizeObserver === 'function') new ResizeObserver(placePlay).observe(minimapEl);
 
+    // ---- compact (touch) layout: group bar, a Play group in the tray, and a dock for the map / coverage / demand ----
+    // The desktop panels stay as they are; CSS under .lc-compact rearranges them (see styles.js).
+    const playBtn2 = h('button', { class: 'lc-tool', html: icons['play:courier'], 'data-tool': 'play:courier', onclick: () => this.on.tool('play:courier') });
+    playBtn2.append(h('span', {}, 'Courier'));
+    this.extraToolBtns = [['play:courier', playBtn2]];
+    bar.append(h('div', { class: 'lc-group lc-group-play', 'data-group': 'Play' }, h('div', { class: 'lc-group-lbl' }, 'Play'), h('div', { class: 'lc-group-btns' }, playBtn2)));
+    this.groupBtns = new Map();
+    this.groupBar = h('div', { class: 'lc-panel lc-groupbar' }, h('div', { class: 'lc-studs' }));
+    for (const g of [...TOOL_GROUPS.map((x) => x.label), 'Play']) {
+      const b = h('button', { class: 'lc-groupbtn', html: icons[GROUP_ICON[g]], 'data-group': g, onclick: () => this.openGroup(this.openGroupName === g ? null : g) });
+      b.append(h('span', {}, g));
+      this.groupBtns.set(g, b);
+      this.groupBar.append(b);
+    }
+    root.append(this.groupBar);
+    this.dockBtns = new Map();
+    this.dock = h('div', { class: 'lc-panel lc-dock' });
+    for (const [id, icon, label] of [['map', icons.map, 'Map'], ['coverage', icons.eye, 'Coverage'], ['demand', icons.demand, 'Demand']]) {
+      const b = h('button', { class: 'lc-dockbtn', html: icon, title: label, onclick: () => this.openDockPanel(this.dockPanel === id ? null : id) });
+      b.append(h('span', {}, label));
+      this.dockBtns.set(id, b);
+      this.dock.append(b);
+    }
+    root.append(this.dock);
+    this.openGroupName = null;
+    this.dockPanel = null;
+    this.layout = { compact: false };
+
     // ---- show-ui pill ----
-    root.append(h('button', { class: 'lc-show-ui lc-brick', onclick: () => this.on.toggleUi() }, 'Show HUD  (H)'));
+    this.showUiPill = h('button', { class: 'lc-show-ui lc-brick', onclick: () => this.on.toggleUi() }, 'Show HUD  (H)');
+    root.append(this.showUiPill);
+  }
+
+  // ---------- layout (desktop vs compact touch) ----------
+  /**
+   * Switch between the desktop HUD and the compact layout used on phones, tablets and small windows.
+   * l = { compact, phone, portrait, touch }. Desktop (compact false) is the original layout, untouched.
+   */
+  setLayout(l) {
+    const was = this.layout;
+    this.layout = { ...l };
+    const el = this.el;
+    el.classList.toggle('lc-compact', !!l.compact);
+    el.classList.toggle('lc-phone', !!(l.compact && l.phone));
+    el.classList.toggle('lc-portrait', !!(l.compact && l.portrait));
+    el.classList.toggle('lc-touch', !!l.touch);
+    // the time-of-day slider has no room in a phone's top bar: it lives in Settings there
+    if (l.compact) { if (this.todEl.parentNode !== this.todRow) this.todRow.append(this.todEl); }
+    else if (this.todEl.parentNode !== this.topRight) this.topRight.insertBefore(this.todEl, this.gear.previousSibling);
+    this.showUiPill.textContent = l.touch ? 'Show HUD' : 'Show HUD  (H)';
+    this.minimapHint.textContent = l.touch ? 'Tap to move' : 'Click to move';
+    if (l.compact && !was.compact) {
+      // first time compact: tablets open the map, phones keep the city clear; reopen the group of the active tool
+      this.openDockPanel(l.phone ? null : 'map');
+      this.openGroup(this._groupOf(this._tool) ?? null);
+    }
+    this._vw = 0; this._vh = 0;
+  }
+  _groupOf(tool) {
+    if (!tool) return null;
+    if (tool === 'play:courier') return 'Play';
+    return TOOL_GROUPS.find((g) => g.tools.some(([t]) => t === tool) || g.toggle?.[0] === tool)?.label ?? null;
+  }
+  /** Compact layout: show one group's tools in the tray above the group bar (null closes the tray). */
+  openGroup(name) {
+    this.openGroupName = name || null;
+    for (const g of this.toolbar.querySelectorAll('.lc-group')) g.classList.toggle('lc-open', g.dataset.group === this.openGroupName);
+    for (const [g, b] of this.groupBtns) b.classList.toggle('open', g === this.openGroupName);
+    this.el.classList.toggle('lc-tray-open', !!this.openGroupName);
+    if (this.openGroupName) this.toolbar.scrollLeft = 0;
+  }
+  /** Compact layout: one of the map / coverage / demand panels beside the dock (null hides them). */
+  openDockPanel(id) {
+    this.dockPanel = id || null;
+    for (const [k, b] of this.dockBtns) b.classList.toggle('on', k === this.dockPanel);
+    for (const k of ['map', 'coverage', 'demand']) this.el.classList.toggle(`lc-show-${k}`, k === this.dockPanel);
   }
 
   // ---------- stats ----------
@@ -303,7 +392,7 @@ export class Hud {
     if (!view) { this.viewLegend.hidden = true; this.viewLegend.innerHTML = ''; return; }
     const kind = view === 'land' ? 'land' : view === 'traffic' ? 'congestion' : view === 'transit' ? 'transit' : 'coverage';
     this.viewLegend.innerHTML = `<div class="lc-view-name">${VIEW_NAMES[view] || view}</div>`
-      + `${VIEW_LEGEND[kind]()}<div class="lc-view-foot">V next view &middot; Esc close</div>`;
+      + `${VIEW_LEGEND[kind]()}<div class="lc-view-foot">${this.layout?.touch ? 'Tap the row again to close' : 'V next view &middot; Esc close'}</div>`;
     this.viewLegend.hidden = false;
   }
   /** Minimap footer label: the active view's name, or 'Map' when no layer is active. */
@@ -332,7 +421,13 @@ export class Hud {
 
   // ---------- tools ----------
   setTool(tool) {
+    this._tool = tool;
     for (const [t, b] of this.toolBtns) setClass(b, 'on', t === tool);
+    for (const [t, b] of this.extraToolBtns) setClass(b, 'on', t === tool);
+    const g = this._groupOf(tool);
+    for (const [name, b] of this.groupBtns) setClass(b, 'on', name === g);
+    // a tool picked by key or by code (e.g. Inspect after a tap) shows its group in the tray
+    if (this.layout.compact && g && g !== this.openGroupName) this.openGroup(g);
   }
   /** One-way build-mode chip (stays lit independently of the selected road kind). */
   setOneWay(on) {

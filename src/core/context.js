@@ -34,6 +34,19 @@ function detectLowMemory(params) {
   return /Mac/.test(nav.platform || ua) && (nav.maxTouchPoints || 0) > 1;
 }
 
+/** Touch-first screens (phones, tablets): the HUD switches to its compact touch layout and courier mode shows
+ * on-screen controls. A touch laptop whose main pointer is a mouse or trackpad stays a desktop. iPadOS Safari
+ * reports a Mac, so a Mac with a multi-touch screen counts as an iPad. `?touch=1` / `?touch=0` overrides. */
+export function detectTouch(params) {
+  const forced = params?.get?.('touch');
+  if (forced === '1' || forced === '0') return forced === '1';
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+  if (/Mac/.test(navigator.platform || ua) && (navigator.maxTouchPoints || 0) > 1) return true;
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+}
+
 export async function createContext({ container, dom, params }) {
   const seed = Number(params.get('seed') || 1) || 1;
   const events = new EventBus(console);
@@ -57,6 +70,7 @@ export async function createContext({ container, dom, params }) {
     assets, materials, modules: new Map(), dom, container, params,
     showcase: showcase || null,
     lowMemory: detectLowMemory(params), // phones and tablets: modules pick smaller buffers (see detectLowMemory)
+    touch: detectTouch(params), // touch-first screen: compact HUD and on-screen courier controls (see detectTouch)
     paused: false,
     stats: { fps: 0, frameMs: 0, drawCalls: 0, triangles: 0 },
     frameStats,

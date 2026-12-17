@@ -219,4 +219,29 @@ body.lc-menu-open .lc-show-ui { display: none !important; }
 /* ---------- credits ---------- */
 .lc-menu-credits { font-size: 13px; color: var(--lc-muted); display: flex; flex-direction: column; gap: 8px; }
 .lc-menu-credits b { color: var(--lc-text); }
+
+/* ---------- small screens (phones, phone landscape): the title stack and panels must fit and scroll ---------- */
+.lc-menu-backdrop.open { overflow-y: auto; touch-action: pan-y; }
+@media (max-width: 600px) {
+  .lc-menu-title-hero { left: max(18px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom)); width: calc(100vw - 36px); gap: 20px; }
+  .lc-menu-panel { padding: 22px 18px 18px; max-width: calc(100vw - 16px); max-height: calc(100% - 24px); }
+  .lc-menu-tab { font-size: 11px; padding: 8px 2px; }
+  .lc-menu-row { flex-wrap: wrap; }
+}
+@media (max-height: 560px) {
+  .lc-menu-title-hero { bottom: max(12px, env(safe-area-inset-bottom)); left: max(24px, env(safe-area-inset-left)); gap: 10px; width: 340px; }
+  .lc-menu-title-logo { width: 40px; height: 40px; }
+  .lc-menu-title-name { font-size: 26px; }
+  .lc-menu-title-tag { font-size: 10px; }
+  .lc-menu-title-list.lc-menu-list { gap: 5px; }
+  .lc-menu-title-list .lc-menu-item { height: 40px; }
+  .lc-menu-panel { max-height: calc(100% - 16px); padding: 18px 20px 16px; gap: 10px; }
+  .lc-menu-tab-body { min-height: 0; }
+}
+@media (max-height: 400px) {
+  /* phone landscape: the six buttons go in two columns beside the logo */
+  .lc-menu-title-hero { width: min(620px, calc(100vw - 48px)); flex-direction: row; align-items: flex-end; gap: 18px; }
+  .lc-menu-title-lockup { flex-direction: column; align-items: flex-start; width: 150px; flex: none; }
+  .lc-menu-title-list.lc-menu-list { display: grid; grid-template-columns: 1fr 1fr; flex: 1; }
+}
 `;

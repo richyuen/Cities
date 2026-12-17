@@ -379,4 +379,156 @@ export const CSS = `
 .lc-show-ui { position: absolute; right: 16px; top: 16px; pointer-events: auto; display: none; padding: 7px 12px; border-radius: 9px; font-weight: 800; font-size: 12px; color: #3a2800; }
 .lc-hud.lc-hidden .lc-show-ui { display: block; }
 .lc-hud.lc-hidden.lc-capture .lc-show-ui { display: none !important; }
+
+/* ======================================================================================================
+   Compact layout (.lc-compact): phones, tablets and small windows. hud.setLayout() sets the classes;
+   nothing below applies to the desktop layout.
+     .lc-phone    — the short side is under 600 px
+     .lc-portrait — taller than wide
+     .lc-touch    — a touch-first screen (bigger targets, no hover-only hints)
+   ====================================================================================================== */
+.lc-groupbar, .lc-dock, .lc-menu-btn, .lc-group-play, .lc-tod-row, .lc-touch-help { display: none; }
+.lc-hud.lc-touch .lc-touch-help { display: grid; }
+.lc-hud.lc-touch h3.lc-touch-help { display: block; }
+.lc-hud.lc-touch .lc-keys, .lc-hud.lc-touch .lc-keys-head { display: none; }
+.lc-hud.lc-touch .lc-keys.lc-touch-help { display: grid; }
+.lc-hud.lc-touch .lc-tool:hover, .lc-hud.lc-touch .lc-groupbtn:hover { transform: none; }
+
+.lc-hud.lc-compact {
+  --lc-sa-t: env(safe-area-inset-top, 0px); --lc-sa-b: env(safe-area-inset-bottom, 0px);
+  --lc-sa-l: env(safe-area-inset-left, 0px); --lc-sa-r: env(safe-area-inset-right, 0px);
+  --lc-t: calc(8px + var(--lc-sa-t));            /* top edge of the top bar */
+  --lc-top-h: calc(var(--lc-t) + 62px);           /* first free pixel under the top bar */
+  --lc-b: calc(8px + var(--lc-sa-b));            /* bottom edge of the group bar */
+  --lc-bar-h: 62px;                               /* group bar height */
+  --lc-tray-h: 0px;                               /* tool tray height when open */
+  --lc-l: calc(8px + var(--lc-sa-l)); --lc-r: calc(8px + var(--lc-sa-r));
+}
+.lc-hud.lc-compact.lc-portrait.lc-phone { --lc-top-h: calc(var(--lc-t) + 116px); }
+.lc-hud.lc-compact.lc-tray-open { --lc-tray-h: 86px; }
+.lc-compact .lc-studs { display: none; }
+
+/* ---- top bar: stats on the left (scrolls sideways if it must), clock / speed / settings / menu on the right ---- */
+.lc-compact .lc-top-left { left: var(--lc-l); top: var(--lc-t); height: 54px; padding: 0 8px 0 6px; gap: 2px;
+  max-width: calc(100% - var(--lc-l) - var(--lc-r) - 340px); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; }
+.lc-compact .lc-top-left::-webkit-scrollbar { display: none; }
+.lc-compact.lc-portrait.lc-phone .lc-top-left { max-width: none; right: var(--lc-r); }
+.lc-compact .lc-brand { padding-right: 2px; gap: 6px; flex: none; }
+.lc-compact .lc-brand svg { width: 26px; height: 26px; }
+.lc-compact .lc-city-name { font-size: 14px; gap: 5px; white-space: nowrap; }
+.lc-compact .lc-city-sub { display: none; }
+.lc-compact.lc-phone .lc-brand > div:first-child, .lc-compact.lc-phone .lc-city-name { font-size: 0; gap: 0; }
+.lc-compact.lc-phone .lc-brand > div:first-child { display: none; }
+.lc-compact.lc-phone .lc-city-level { font-size: 10px; }
+.lc-compact .lc-top-left > .lc-divider { margin: 8px 2px; }
+.lc-compact .lc-stat { height: 44px; padding: 0 6px; gap: 6px; flex: none; }
+.lc-compact .lc-stat-ico { width: 26px; height: 26px; border-radius: 7px; }
+.lc-compact .lc-stat-ico svg { width: 17px; height: 17px; }
+.lc-compact .lc-stat-txt { min-width: 0; }
+.lc-compact .lc-stat-label { font-size: 9.5px; letter-spacing: 0.6px; }
+.lc-compact .lc-stat-value { font-size: 14px; }
+.lc-compact .lc-top-right { right: var(--lc-r); top: var(--lc-t); height: 54px; padding: 0 6px 0 8px; gap: 3px; }
+.lc-compact.lc-portrait.lc-phone .lc-top-right { top: calc(var(--lc-t) + 62px); height: 48px; }
+.lc-compact .lc-clock { min-width: 0; padding: 0 4px; }
+.lc-compact .lc-time { font-size: 17px; }
+.lc-compact.lc-phone .lc-weather, .lc-compact.lc-phone .lc-weather + .lc-divider { display: none; }
+.lc-compact .lc-weather-txt { display: none; }
+.lc-compact .lc-top-right .lc-divider { margin: 8px 2px; }
+.lc-compact .lc-menu-btn { display: grid; }
+.lc-compact .lc-gear { width: 42px; height: 42px; }
+.lc-touch .lc-speed button { width: 38px; height: 36px; }
+
+/* ---- settings popover hangs under the top bar; the time-of-day slider lives in it ---- */
+.lc-compact .lc-settings { right: var(--lc-r); top: calc(var(--lc-top-h) + 4px); width: min(300px, calc(100% - var(--lc-l) - var(--lc-r)));
+  max-height: calc(100% - var(--lc-top-h) - var(--lc-b) - 12px); overflow-y: auto; touch-action: pan-y; z-index: 7; }
+.lc-compact .lc-caret { display: none; }
+.lc-compact .lc-tod-row { display: flex; }
+.lc-compact .lc-tod-row .lc-tod { padding: 0; }
+.lc-compact .lc-tod-row input[type=range] { width: 140px; }
+.lc-touch .lc-switch { width: 50px; height: 28px; border-radius: 14px; }
+.lc-touch .lc-switch::after { width: 22px; height: 22px; }
+.lc-touch .lc-switch.on::after { transform: translateX(22px); }
+.lc-touch .lc-seg button { padding: 8px 14px; }
+
+/* ---- bottom: group bar, and the chosen group's tools in a tray just above it ---- */
+.lc-compact .lc-groupbar { display: flex; left: var(--lc-l); right: var(--lc-r); bottom: var(--lc-b); height: var(--lc-bar-h);
+  max-width: 600px; margin: 0 auto; padding: 5px; gap: 3px; align-items: stretch; }
+.lc-groupbtn { flex: 1 1 0; min-width: 0; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  color: var(--lc-text); border: 1px solid transparent; transition: background 0.12s; }
+.lc-groupbtn svg { width: 26px; height: 26px; filter: drop-shadow(0 1px 1px rgba(0,0,0,0.55)); }
+.lc-groupbtn span { font-size: 10.5px; font-weight: 800; letter-spacing: 0.1px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lc-muted); }
+.lc-groupbtn.open { background: linear-gradient(180deg, rgba(255,255,255,0.2), rgba(255,255,255,0.08)); border-color: rgba(0,0,0,0.45);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.18); }
+.lc-groupbtn.open span { color: var(--lc-text); }
+.lc-groupbtn.on span { color: #ffe27a; }
+.lc-groupbtn.on::after { content: ""; display: block; width: 14px; height: 3px; border-radius: 2px; margin-top: 1px; background: var(--lc-yellow); }
+.lc-compact.lc-phone .lc-groupbtn span { font-size: 9.5px; }
+.lc-compact.lc-phone .lc-groupbtn svg { width: 24px; height: 24px; }
+.lc-compact .lc-toolbar { display: none; left: var(--lc-l); right: var(--lc-r); bottom: calc(var(--lc-b) + var(--lc-bar-h) + 8px); transform: none;
+  width: fit-content; max-width: calc(100% - var(--lc-l) - var(--lc-r)); margin: 0 auto; padding: 6px; overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; touch-action: pan-x; }
+.lc-compact .lc-toolbar::-webkit-scrollbar { display: none; }
+.lc-compact.lc-tray-open .lc-toolbar { display: flex; }
+.lc-compact .lc-toolbar > .lc-divider, .lc-compact .lc-toolbar .lc-group-lbl { display: none; }
+.lc-compact .lc-toolbar .lc-group { display: none; flex: none; }
+.lc-compact .lc-toolbar .lc-group.lc-open { display: flex; }
+.lc-compact .lc-tool { flex: none; width: 58px; height: 64px; }
+.lc-compact .lc-tool span { font-size: 11px; max-width: 54px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-compact .lc-tool.on { transform: none; }
+.lc-compact .lc-play { display: none; }
+
+/* ---- status line sits above the tray / group bar ---- */
+.lc-compact .lc-status { bottom: calc(var(--lc-b) + var(--lc-bar-h) + var(--lc-tray-h) + 10px); max-width: calc(100% - var(--lc-l) - var(--lc-r));
+  height: auto; min-height: 30px; padding: 5px 12px 5px 10px; white-space: normal; font-size: 12px; line-height: 1.3; }
+.lc-compact .lc-status > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* ---- dock (right edge, under the top bar): map / coverage / demand, one panel at a time beside it ---- */
+.lc-compact .lc-dock { display: flex; flex-direction: column; gap: 4px; right: var(--lc-r); top: calc(var(--lc-top-h) + 4px); padding: 5px; }
+.lc-dockbtn { width: 46px; height: 48px; border-radius: 9px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--lc-muted);
+  border: 1px solid transparent; }
+.lc-dockbtn svg { width: 22px; height: 22px; }
+.lc-dockbtn span { font-size: 8.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.3px; }
+.lc-dockbtn.on { color: #3a2800; background: linear-gradient(180deg, #ffe37a 0%, #f9cf4f 46%, #e9b224 54%, #f0bd33 100%); border-color: rgba(70, 45, 0, 0.75); }
+.lc-compact .lc-minimap, .lc-compact .lc-utilities, .lc-compact .lc-rci { display: none; right: calc(var(--lc-r) + 66px); left: auto; bottom: auto; top: calc(var(--lc-top-h) + 4px); }
+.lc-compact.lc-show-map .lc-minimap, .lc-compact.lc-show-coverage .lc-utilities, .lc-compact.lc-show-demand .lc-rci { display: flex; }
+.lc-compact .lc-utilities { width: 170px; max-height: calc(100% - var(--lc-top-h) - var(--lc-b) - var(--lc-bar-h) - 24px); overflow-y: auto; touch-action: pan-y; }
+.lc-touch .lc-utilities.lc-views-on .lc-util-row { min-height: 30px; }
+.lc-compact.lc-phone .lc-minimap { width: 186px; padding: 8px 8px 6px; }
+.lc-compact.lc-phone .lc-minimap canvas { width: 168px; height: 168px; }
+.lc-compact.lc-phone .lc-legend { font-size: 10px; gap: 2px 5px; }
+.lc-compact.lc-phone:not(.lc-portrait) .lc-legend { display: none; }
+
+/* ---- inspect card: a sheet above the group bar on phones, a card on the left on tablets ---- */
+.lc-hud.lc-compact { --lc-card-w: min(320px, calc(100% - var(--lc-l) - var(--lc-r) - 66px)); }
+.lc-hud.lc-compact.lc-phone:not(.lc-portrait) { --lc-card-w: min(300px, 40%); }
+.lc-compact .lc-info { right: auto; left: var(--lc-l); top: calc(var(--lc-top-h) + 4px); width: var(--lc-card-w);
+  max-height: calc(100% - var(--lc-top-h) - var(--lc-b) - var(--lc-bar-h) - var(--lc-tray-h) - 24px); z-index: 4; }
+.lc-compact.lc-phone .lc-info { top: auto; left: var(--lc-l); right: var(--lc-r); width: auto; max-width: 560px; margin: 0 auto;
+  bottom: calc(var(--lc-b) + var(--lc-bar-h) + var(--lc-tray-h) + 10px); max-height: min(46%, calc(100% - var(--lc-top-h) - var(--lc-b) - var(--lc-bar-h) - var(--lc-tray-h) - 24px)); }
+/* a tool hint on screen: lift the sheet above it */
+.lc-compact.lc-phone.lc-portrait:has(.lc-status.open) .lc-info { bottom: calc(var(--lc-b) + var(--lc-bar-h) + var(--lc-tray-h) + 52px); }
+.lc-compact.lc-phone:not(.lc-portrait) .lc-info { left: var(--lc-l); right: auto; width: var(--lc-card-w); margin: 0; top: calc(var(--lc-top-h) + 4px); bottom: auto;
+  max-height: calc(100% - var(--lc-top-h) - 4px - var(--lc-b) - var(--lc-bar-h) - 10px); }
+.lc-compact.lc-phone:not(.lc-portrait) .lc-info-body .lc-swatch { display: none; }
+/* phone landscape: with the card open, the tray and the tool hint move into the space right of it */
+.lc-compact.lc-phone:not(.lc-portrait):has(.lc-info.open) .lc-toolbar { left: calc(var(--lc-l) + var(--lc-card-w) + 8px); margin: 0;
+  max-width: calc(100% - var(--lc-l) - var(--lc-card-w) - 8px - var(--lc-r) - 74px); }
+.lc-compact.lc-phone:not(.lc-portrait):has(.lc-info.open) .lc-status { left: calc(var(--lc-l) + var(--lc-card-w) + 8px); transform: none; }
+.lc-compact .lc-info-body { touch-action: pan-y; }
+.lc-touch .lc-close { width: 36px; height: 36px; }
+
+/* ---- toasts, modals ---- */
+/* toasts sit left of the dock on phones, centred on tablets; long text wraps to two lines instead of running off */
+.lc-compact .lc-toasts { top: calc(var(--lc-top-h) + 4px); width: min(360px, calc(100% - var(--lc-l) - var(--lc-r) - 66px)); }
+.lc-compact.lc-phone .lc-toasts { left: var(--lc-l); transform: none; }
+.lc-compact.lc-phone:not(.lc-portrait) .lc-toasts { left: 50%; transform: translateX(-50%); width: min(360px, 44%); }
+/* card on the left (tablets, phone landscape): alerts start right of it so the card never hides them */
+.lc-compact:not(.lc-portrait.lc-phone):has(.lc-info.open) .lc-toasts { left: calc(var(--lc-l) + var(--lc-card-w) + 8px); transform: none;
+  width: min(360px, calc(100% - var(--lc-l) - var(--lc-card-w) - 8px - var(--lc-r) - 74px)); }
+.lc-compact .lc-toast { width: 100%; height: auto; min-height: 36px; padding: 5px 12px 5px 6px; font-size: 12px; }
+.lc-compact .lc-toast > div:last-child { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.lc-compact .lc-modal { width: min(380px, calc(100% - 16px)); max-height: calc(100% - var(--lc-sa-t) - var(--lc-sa-b) - 24px); }
+.lc-compact .lc-modal .lc-info-body { touch-action: pan-y; }
+.lc-compact .lc-stats-chart { max-width: 100%; height: auto; }
+.lc-compact .lc-show-ui { top: var(--lc-t); right: var(--lc-r); padding: 10px 14px; }
 `;

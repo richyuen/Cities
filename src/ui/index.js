@@ -252,6 +252,16 @@ function buildMilestoneModal(ctx) {
   return body;
 }
 
+/** Compact layout below this many CSS pixels wide (the desktop toolbar alone needs about this much) or this short,
+ * and always on a touch-first screen. `?layout=desktop` / `?layout=compact` overrides. */
+const COMPACT_W = 1100, COMPACT_H = 600, PHONE = 600;
+export function layoutFor(ctx, w = window.innerWidth, h = window.innerHeight) {
+  const forced = ctx.params?.get?.('layout');
+  const touch = !!ctx.touch;
+  const compact = forced === 'compact' ? true : forced === 'desktop' ? false : touch || w < COMPACT_W || h < COMPACT_H;
+  return { compact, phone: Math.min(w, h) < PHONE, portrait: h > w, touch };
+}
+
 function setSpeed(mode) {
   const clock = S.ctx.clock;
   if (mode === 'pause') clock.paused = true;
@@ -374,8 +384,14 @@ export default {
       statClick: (key) => openStatModal(key),
       level: () => S.hud.openModal('Milestones', buildMilestoneModal(S.ctx)),
       view: (id) => viewsApi(ctx)?.toggle?.(id),
+      menu: () => ctx.modules.get('menu')?.api?.openPause?.(),
     });
     dom.appendChild(S.hud.el);
+    // desktop vs compact (touch) layout, re-checked on every resize / rotation
+    S.onLayout = () => S.hud?.setLayout(layoutFor(ctx));
+    S.onLayout();
+    window.addEventListener('resize', S.onLayout);
+    window.addEventListener('orientationchange', S.onLayout);
     S.hud.setQuality(S.settings.quality);
     S.hud.setStuds(S.settings.studs);
     S.hud.setViewsAvailable(!!viewsApi(ctx));
@@ -461,6 +477,7 @@ export default {
     for (const off of S.offs) off();
     S.offs.length = 0;
     if (S.onKey) window.removeEventListener('keydown', S.onKey);
+    if (S.onLayout) { window.removeEventListener('resize', S.onLayout); window.removeEventListener('orientationchange', S.onLayout); }
     if (S.onPointer) window.removeEventListener('pointermove', S.onPointer);
     S.backdrop?.dispose(); S.backdrop = null;
     S.minimap?.dispose(); S.minimap = null;

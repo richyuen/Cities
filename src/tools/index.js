@@ -40,6 +40,7 @@ const S = {
   ctx: null, rng: null, group: null, raycaster: null, ghosts: null,
   tool: null, drag: null, pointerId: null, clickStart: null, selectedBuildingId: null,
   pointer: { over: false, lastClient: null },
+  touches: new Set(), multiTouch: false, // fingers down on the map; a second finger hands the gesture to the camera
   showcaseExtra: null, oneWay: false,
   unsub: [], onPointerDown: null, onPointerMove: null, onPointerUp: null, onPointerLeave: null, onKeyDown: null,
 };
@@ -1071,6 +1072,17 @@ function screenToHit(ctx, clientX, clientY) {
 function onPointerDown(e) {
   const ctx = S.ctx;
   S.pointer.lastClient = { x: e.clientX, y: e.clientY };
+  if (e.pointerType === 'touch') {
+    S.touches.add(e.pointerId);
+    if (S.touches.size > 1) {
+      // a second finger turns the gesture into a camera move (pan / pinch / twist): drop what the first started
+      S.multiTouch = true;
+      S.clickStart = null;
+      if (S.drag) { S.drag = null; hideGhosts(); S.pointerId = null; if (ctx.controls) ctx.controls.enabled = true; }
+      return;
+    }
+    S.multiTouch = false;
+  }
   if (e.button === 2) { if (S.drag) cancelDrag(); return; } // right click: cancel in-progress gesture only
   if (e.button !== 0) return;
   const info = toolKindOf(S.tool);
@@ -1088,6 +1100,7 @@ function onPointerMove(e) {
   S.pointer.lastClient = { x: e.clientX, y: e.clientY };
   S.pointer.over = true;
   if (S.drag) { const hit = screenToHit(ctx, e.clientX, e.clientY); if (hit) updateDrag(hit); return; }
+  if (e.pointerType === 'touch') { hideGhosts(); return; } // a finger that is not painting is moving the camera: no hover ghost
   if (!S.tool) { hideGhosts(); return; }
   const hit = screenToHit(ctx, e.clientX, e.clientY);
   if (hit) updateHoverGhost(hit); else hideGhosts();
@@ -1096,6 +1109,11 @@ function onPointerMove(e) {
 function onPointerUp(e) {
   if (e.button === 2) return;
   const ctx = S.ctx;
+  if (e.pointerType === 'touch') {
+    S.touches.delete(e.pointerId);
+    if (S.multiTouch) { if (!S.touches.size) S.multiTouch = false; return; } // end of a two-finger camera move
+    if (e.type === 'pointercancel') { cancelDrag(); S.clickStart = null; return; } // the browser took the touch over
+  }
   if (S.drag) {
     finishDrag();
     if (ctx.controls) ctx.controls.enabled = true;
@@ -1266,6 +1284,7 @@ export default {
     el.addEventListener('pointerdown', S.onPointerDown);
     el.addEventListener('pointermove', S.onPointerMove);
     window.addEventListener('pointerup', S.onPointerUp);
+    window.addEventListener('pointercancel', S.onPointerUp);
     el.addEventListener('pointerleave', S.onPointerLeave);
     window.addEventListener('keydown', S.onKeyDown);
     S.unsub.push(ctx.events.on('tool:selected', onToolSelected));
@@ -1293,7 +1312,7 @@ export default {
     const el = ctx.renderer.domElement;
     if (S.onPointerDown) el.removeEventListener('pointerdown', S.onPointerDown);
     if (S.onPointerMove) el.removeEventListener('pointermove', S.onPointerMove);
-    if (S.onPointerUp) window.removeEventListener('pointerup', S.onPointerUp);
+    if (S.onPointerUp) { window.removeEventListener('pointerup', S.onPointerUp); window.removeEventListener('pointercancel', S.onPointerUp); }
     if (S.onPointerLeave) el.removeEventListener('pointerleave', S.onPointerLeave);
     if (S.onKeyDown) window.removeEventListener('keydown', S.onKeyDown);
     for (const u of S.unsub) { try { u(); } catch (_) { /* ignore */ } }
@@ -1303,7 +1322,7 @@ export default {
     if (S.group) ctx.scene.remove(S.group);
     Object.assign(S, {
       ctx: null, group: null, ghosts: null, tool: null, drag: null, pointerId: null, clickStart: null, selectedBuildingId: null,
-      pointer: { over: false, lastClient: null }, showcaseExtra: null, oneWay: false, unsub: [],
+      pointer: { over: false, lastClient: null }, touches: new Set(), multiTouch: false, showcaseExtra: null, oneWay: false, unsub: [],
       onPointerDown: null, onPointerMove: null, onPointerUp: null, onPointerLeave: null, onKeyDown: null,
     });
   },
